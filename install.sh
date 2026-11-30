@@ -793,7 +793,7 @@ install_agent() {
   # 下载 FLYX agent
   echo "⬇️ 下载 FLYX agent 中..."
   rm -f "$tmp_binary"
-  curl -L "$DOWNLOAD_URL" -o "$tmp_binary"
+  curl -L -C - --retry 5 --retry-delay 2 --retry-all-errors "$DOWNLOAD_URL" -o "$tmp_binary"
   if [[ ! -f "$tmp_binary" || ! -s "$tmp_binary" ]]; then
     rm -f "$tmp_binary"
     echo "❌ 下载失败，请检查网络或下载链接。"
