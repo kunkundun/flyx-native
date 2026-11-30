@@ -1,20 +1,79 @@
 package handler
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"go-backend/internal/http/response"
 	"go-backend/internal/kernel"
 	"go-backend/internal/store/model"
 	"go-backend/internal/store/repo"
 )
 
+func TestSS2022InboundKeyOnEditAndModeChange(t *testing.T) {
+	repository, err := repo.Open(t.TempDir() + "/ss2022-edit.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = repository.Close() })
+	h := New(repository, "unit-test-secret")
+	nodeID := seedRelayTargetNode(t, repository, "ss-node", "203.0.113.1")
+	xray := seedChainKernel(t, repository, nodeID, kernel.TypeXray)
+	sharedKey := kernel.ShadowsocksPassword(kernel.DefaultSSMethod)
+	row := seedChainInbound(t, repository, xray, "ss2022", kernel.Inbound{
+		Protocol: kernel.ProtocolShadowsocks, Port: 8388, Settings: kernel.Settings{Method: kernel.DefaultSSMethod, Password: sharedKey},
+	}, 0)
+	update := func(metered bool, password string) string {
+		t.Helper()
+		payload, err := json.Marshal(inboundRequest{
+			ID: row.ID, Name: row.Name, Protocol: row.Protocol, Port: row.Port,
+			Settings: kernel.Settings{Method: kernel.DefaultSSMethod, Password: password, SSSubscriptionUsers: metered},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := httptest.NewRecorder()
+		h.inboundUpdate(result, httptest.NewRequest(http.MethodPost, "/api/v1/inbound/update", bytes.NewReader(payload)))
+		var reply response.R
+		if err := json.Unmarshal(result.Body.Bytes(), &reply); err != nil || reply.Code != 0 {
+			t.Fatalf("edit failed: %s, %v", reply.Msg, err)
+		}
+		stored, err := repository.GetNodeInbound(row.ID)
+		if err != nil || stored == nil {
+			t.Fatalf("read saved inbound: %v", err)
+		}
+		inbound, err := inboundFromModel(*stored)
+		if err != nil || inbound.Settings.SSSubscriptionUsers != metered || inbound.Settings.Password == "" {
+			t.Fatalf("invalid saved credentials: %v", err)
+		}
+		return inbound.Settings.Password
+	}
+	serverKey := update(true, sharedKey)
+	if serverKey == sharedKey || update(true, "") != serverKey {
+		t.Fatal("enabling must rotate the old shared key, but subsequent edits must keep it stable")
+	}
+	if update(false, serverKey) == serverKey {
+		t.Fatal("disabling must not let the old server key become a usable shared password")
+	}
+}
+
 func TestSSSubscriptionsSharePortAndRevokeOnlyOverQuotaUser(t *testing.T) {
+	for _, method := range []string{"aes-128-gcm", "2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm"} {
+		t.Run(method, func(t *testing.T) { testSSSubscriptionPort(t, method) })
+	}
+}
+
+func testSSSubscriptionPort(t *testing.T, method string) {
+	t.Helper()
 	repository, err := repo.Open(t.TempDir() + "/subscription-ss.db")
 	if err != nil {
 		t.Fatal(err)
@@ -25,8 +84,12 @@ func TestSSSubscriptionsSharePortAndRevokeOnlyOverQuotaUser(t *testing.T) {
 	xray := seedChainKernel(t, repository, nodeID, kernel.TypeXray)
 	inbound := seedChainInbound(t, repository, xray, "metered-ss", kernel.Inbound{
 		Protocol: kernel.ProtocolShadowsocks, Port: 8388,
-		Settings: kernel.Settings{Method: "aes-128-gcm", Password: "old-shared", SSSubscriptionUsers: true},
+		Settings: kernel.Settings{Method: method, SSSubscriptionUsers: true},
 	}, 0)
+	stored, err := inboundFromModel(*inbound)
+	if err != nil {
+		t.Fatal(err)
+	}
 	now := time.Now().UnixMilli()
 	first := model.Subscription{Name: "first", Kind: model.SubscriptionShare, Token: strings.Repeat("a", 32),
 		Password: "first-password", SourceAll: 1, Enabled: 1, TrafficLimit: 1000, CreatedTime: now, UpdatedTime: now}
@@ -50,14 +113,32 @@ func TestSSSubscriptionsSharePortAndRevokeOnlyOverQuotaUser(t *testing.T) {
 	if endpoints := h.subNodes(context, draft); len(endpoints) != 1 || endpoints[0].OrderKey == "" {
 		t.Fatal("the metered SS node must appear in the subscription preview")
 	}
+	passwords := make(map[int64]string, 2)
 	for _, sub := range []*model.Subscription{&first, &second} {
 		endpoints := h.subNodes(context, sub)
-		if len(endpoints) != 1 || endpoints[0].Port != inbound.Port || endpoints[0].Inbound.Settings.Password != sub.Password {
-			t.Fatalf("subscription %d did not get its own password on the same port: %+v", sub.ID, endpoints)
+		if len(endpoints) != 1 || endpoints[0].Port != inbound.Port {
+			t.Fatalf("subscription %d did not get the shared port", sub.ID)
 		}
-		if uri, ok := kernel.ShareURI(endpoints[0]); !ok || !strings.HasPrefix(uri, "ss://") {
-			t.Errorf("subscription %d did not get a normal SS URI", sub.ID)
+		password := endpoints[0].Inbound.Settings.Password
+		uri, ok := kernel.ShareURI(endpoints[0])
+		if !ok || !strings.HasPrefix(uri, "ss://") {
+			t.Fatalf("subscription %d did not get a normal SS URI", sub.ID)
 		}
+		if kernel.SS2022KeyLen(method) > 0 {
+			parsed, err := url.Parse(uri)
+			if err != nil {
+				t.Fatal("SS2022 URI cannot be parsed")
+			}
+			linkPassword, _ := parsed.User.Password()
+			serverKey, userKey, combined := strings.Cut(password, ":")
+			if parsed.User.Username() != method || linkPassword != password || !combined || serverKey != stored.Settings.Password || userKey == "" || userKey == sub.Password {
+				t.Fatalf("subscription %d did not get the encoded server and user keys", sub.ID)
+			}
+			password = userKey
+		} else if password != sub.Password {
+			t.Fatalf("subscription %d did not get its legacy password", sub.ID)
+		}
+		passwords[sub.ID] = password
 	}
 	if endpoints, _ := h.inboundEndpoints([]model.NodeInbound{*inbound}); len(endpoints) != 0 {
 		t.Fatal("metered SS must not expose a shared endpoint")
@@ -73,9 +154,9 @@ func TestSSSubscriptionsSharePortAndRevokeOnlyOverQuotaUser(t *testing.T) {
 		}
 		return payload["files"].([]kernel.File)[0].Content
 	}
-	if rendered := config(); strings.Contains(rendered, "old-shared") ||
-		!strings.Contains(rendered, first.Password) || !strings.Contains(rendered, second.Password) {
-		t.Fatal("both subscription passwords and no shared password should be accepted")
+	if rendered := config(); passwords[first.ID] == passwords[second.ID] ||
+		!strings.Contains(rendered, passwords[first.ID]) || !strings.Contains(rendered, passwords[second.ID]) {
+		t.Fatal("both independent credentials must be configured")
 	}
 	h.applyUserCounters(nodeID, "epoch", []agentUserCounter{
 		{ID: first.ID, Dir: "down", Bytes: 1001}, {ID: second.ID, Dir: "down", Bytes: 100},
@@ -93,7 +174,7 @@ func TestSSSubscriptionsSharePortAndRevokeOnlyOverQuotaUser(t *testing.T) {
 			t.Fatalf("each subscription must export its own usage: %d %v", export.Code, export.Header())
 		}
 	}
-	if rendered := config(); strings.Contains(rendered, first.Password) || !strings.Contains(rendered, second.Password) {
+	if rendered := config(); strings.Contains(rendered, passwords[first.ID]) || !strings.Contains(rendered, passwords[second.ID]) {
 		t.Fatal("quota should revoke only the first password")
 	}
 	second.Enabled = 0
@@ -320,5 +401,116 @@ func TestSubTrafficSince(t *testing.T) {
 		if got := subTrafficSince(&c.s); got != c.want {
 			t.Fatalf("%+v: got %d, want %d", c.s, got, c.want)
 		}
+	}
+}
+
+func TestSubscriptionTagsPinAndBatch(t *testing.T) {
+	r, err := repo.Open(filepath.Join(t.TempDir(), "sub-batch.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	h := New(r, "secret")
+
+	post := func(fn func(http.ResponseWriter, *http.Request), body string) map[string]interface{} {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		fn(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)))
+		var out map[string]interface{}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode response %q: %v", rec.Body.String(), err)
+		}
+		if code, _ := out["code"].(float64); code != 0 {
+			t.Fatalf("unexpected error response: %s", rec.Body.String())
+		}
+		return out
+	}
+
+	g := &model.NodeGroup{Name: "拼车组", SourceAll: 1, CreatedTime: 1, UpdatedTime: 1}
+	if err := r.SaveNodeGroup(g); err != nil {
+		t.Fatalf("save group: %v", err)
+	}
+
+	// Create two subscriptions with group, pinned and tags (including Chinese comma + dupes).
+	res1 := post(h.subscriptionSave, fmt.Sprintf(`{"name":"车友A","groupIds":[%d],"group":" 拼车客户 ","pinned":true,"tags":["拼车，月付"," 拼车 ","VIP"]}`, g.ID))
+	data1 := res1["data"].(map[string]interface{})
+	id1 := int64(data1["id"].(float64))
+	if pinned, _ := data1["pinned"].(bool); !pinned {
+		t.Fatalf("expected pinned=true, got %+v", data1)
+	}
+	if grp, _ := data1["group"].(string); grp != "拼车客户" {
+		t.Fatalf("expected trimmed group=拼车客户, got %q", grp)
+	}
+	rawTags := data1["tags"].([]interface{})
+	if len(rawTags) != 3 || rawTags[0] != "拼车" || rawTags[1] != "月付" || rawTags[2] != "VIP" {
+		t.Fatalf("unexpected normalized tags: %+v", rawTags)
+	}
+
+	// Partial save omitting group, pinned & tags must preserve existing values.
+	res1b := post(h.subscriptionSave, fmt.Sprintf(`{"id":%d,"name":"车友A改名","groupIds":[%d]}`, id1, g.ID))
+	data1b := res1b["data"].(map[string]interface{})
+	if pinned, _ := data1b["pinned"].(bool); !pinned {
+		t.Fatalf("expected pinned preserved on partial save: %+v", data1b)
+	}
+	if grp, _ := data1b["group"].(string); grp != "拼车客户" {
+		t.Fatalf("expected group preserved on partial save, got %q", grp)
+	}
+	if len(data1b["tags"].([]interface{})) != 3 {
+		t.Fatalf("expected tags preserved on partial save: %+v", data1b["tags"])
+	}
+
+	res2 := post(h.subscriptionSave, fmt.Sprintf(`{"name":"车友B","groupIds":[%d]}`, g.ID))
+	id2 := int64(res2["data"].(map[string]interface{})["id"].(float64))
+
+	// Batch disable, extend-days, add-tag, remove-tag, set-group, pin/unpin.
+	post(h.subscriptionBatch, fmt.Sprintf(`{"ids":[%d,%d],"action":"disable"}`, id1, id2))
+	s1, _ := r.GetSubscription(id1)
+	s2, _ := r.GetSubscription(id2)
+	if s1.Enabled != 0 || s2.Enabled != 0 {
+		t.Fatalf("batch disable failed: s1=%d s2=%d", s1.Enabled, s2.Enabled)
+	}
+
+	post(h.subscriptionBatch, fmt.Sprintf(`{"ids":[%d,%d],"action":"enable"}`, id1, id2))
+	post(h.subscriptionBatch, fmt.Sprintf(`{"ids":[%d,%d],"action":"extend-days","days":30}`, id1, id2))
+	s1, _ = r.GetSubscription(id1)
+	if s1.ExpireTime <= time.Now().Add(29*24*time.Hour).UnixMilli() {
+		t.Fatalf("expected expireTime extended by ~30 days, got %d", s1.ExpireTime)
+	}
+	prevExp := s1.ExpireTime
+	post(h.subscriptionBatch, fmt.Sprintf(`{"ids":[%d],"action":"extend-days","days":30}`, id1))
+	s1, _ = r.GetSubscription(id1)
+	if s1.ExpireTime != prevExp+30*86400*1000 {
+		t.Fatalf("expected active expiry extended by exact 30d: got %d want %d", s1.ExpireTime, prevExp+30*86400*1000)
+	}
+
+	post(h.subscriptionBatch, fmt.Sprintf(`{"ids":[%d,%d],"action":"set-group","group":" 自用分组 "}`, id1, id2))
+	s1, _ = r.GetSubscription(id1)
+	s2, _ = r.GetSubscription(id2)
+	if s1.GroupName != "自用分组" || s2.GroupName != "自用分组" {
+		t.Fatalf("batch set-group failed: s1=%q s2=%q", s1.GroupName, s2.GroupName)
+	}
+	post(h.subscriptionBatch, fmt.Sprintf(`{"ids":[%d],"action":"set-group","group":""}`, id2))
+	s2, _ = r.GetSubscription(id2)
+	if s2.GroupName != "" {
+		t.Fatalf("expected batch set-group empty to clear group, got %q", s2.GroupName)
+	}
+
+	post(h.subscriptionBatch, fmt.Sprintf(`{"ids":[%d,%d],"action":"add-tag","tags":["续费提醒"]}`, id1, id2))
+	s2, _ = r.GetSubscription(id2)
+	if s2.Tags != "续费提醒" {
+		t.Fatalf("expected s2 tags=续费提醒, got %q", s2.Tags)
+	}
+	post(h.subscriptionBatch, fmt.Sprintf(`{"ids":[%d],"action":"remove-tag","tags":["VIP"]}`, id1))
+	s1, _ = r.GetSubscription(id1)
+	if strings.Contains(s1.Tags, "VIP") || !strings.Contains(s1.Tags, "续费提醒") {
+		t.Fatalf("unexpected s1 tags after add/remove: %q", s1.Tags)
+	}
+
+	post(h.subscriptionBatch, fmt.Sprintf(`{"ids":[%d],"action":"unpin"}`, id1))
+	post(h.subscriptionBatch, fmt.Sprintf(`{"ids":[%d],"action":"pin"}`, id2))
+	s1, _ = r.GetSubscription(id1)
+	s2, _ = r.GetSubscription(id2)
+	if s1.Pinned != 0 || s2.Pinned != 1 {
+		t.Fatalf("batch pin/unpin failed: s1=%d s2=%d", s1.Pinned, s2.Pinned)
 	}
 }

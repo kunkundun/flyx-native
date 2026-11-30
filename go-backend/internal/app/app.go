@@ -69,8 +69,8 @@ func New(cfg config.Config) (*App, error) {
 		go func() {
 			// 先把「保存成功」写回浏览器，再重绑监听
 			time.Sleep(3 * time.Second)
-			if err := appReload(panel, r); err != nil {
-				log.Printf("应用面板配置失败：%v", err)
+			if reloadErr := appReload(panel, r); reloadErr != nil {
+				log.Printf("应用面板配置失败：%v", reloadErr)
 			}
 		}()
 	})

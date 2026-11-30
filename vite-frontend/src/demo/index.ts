@@ -7,6 +7,8 @@ import type {
 import axios from "axios";
 import toast from "react-hot-toast";
 
+import { t } from "@/i18n";
+
 /**
  * The online demo (VITE_DEMO=true builds, published with the docs): the
  * panel runs without a backend. Every API call is answered in the browser
@@ -14,6 +16,8 @@ import toast from "react-hot-toast";
  * (fixtures.json); changes report success but are not kept.
  */
 export const IS_DEMO = import.meta.env.VITE_DEMO === "true";
+
+export type DemoRole = "admin" | "user";
 
 type Entry = {
   key: string;
@@ -29,14 +33,33 @@ type Fixtures = {
 const demoToken = (sub: number, roleId: number, user: string) =>
   `demo.${btoa(JSON.stringify({ sub: String(sub), role_id: roleId, user, exp: 4102444800, iat: 1760000000 }))}.demo`;
 
-const SESSIONS: Record<"admin", Record<string, string>> = {
+const SESSIONS: Record<DemoRole, Record<string, string>> = {
   admin: {
     token: demoToken(1, 0, "admin_user"),
     role_id: "0",
     name: "admin_user",
     admin: "true",
   },
+  user: {
+    token: demoToken(2, 1, "xiaoming"),
+    role_id: "1",
+    name: "xiaoming",
+    admin: "false",
+  },
 };
+
+export function getDemoRole(): DemoRole {
+  return localStorage.getItem("role_id") === "1" ? "user" : "admin";
+}
+
+export function switchDemoRole(role: DemoRole) {
+  for (const [k, v] of Object.entries(SESSIONS[role])) {
+    localStorage.setItem(k, v);
+  }
+  // Demo uses HashRouter: move to the role's home route and reload to reset caches.
+  window.location.hash = role === "admin" ? "#/dashboard" : "#/forward";
+  window.location.reload();
+}
 
 /**
  * Writes report success without a stored result; the first word of the
@@ -145,6 +168,163 @@ async function answer(config: InternalAxiosRequestConfig) {
   const last = bare.split("/").pop() ?? "";
   const write = isWrite(last);
   const delta = Math.max(0, Date.now() - fixtures.recordedAt);
+  const role = getDemoRole();
+
+  if (bare === "node/install") {
+    const version = "3.11.1";
+    const addr = "panel.demo.flyx.dev:6365";
+    const secret = "demo8f2c4a9e1b7d3f6a0c5e2b8d4f1a";
+    const makeDocker = (priv: boolean) =>
+      `sh -c 'set -eu\nname=flyx-agent\ndata=/etc/flyx-agent\nimage=ghcr.io/kure29/flyx-agent:${version}\ndocker pull "$image"\ndocker rm -f "$name" 2>/dev/null || true\ndocker run -d --name "$name" --restart unless-stopped \\\n  --network host --cap-add NET_ADMIN${priv ? " --privileged" : ""} \\\n  -v "$data:/etc/flyx-agent" \\\n  -e FLYX_AGENT_ADDR="${addr}" \\\n  -e FLYX_AGENT_SECRET="${secret}" "$image"'`;
+    const makeCompose = (priv: boolean) =>
+      `mkdir -p /opt/docker/flyx-agent\ncat <<'EOF' > /opt/docker/flyx-agent/docker-compose.yaml\nservices:\n  flyx-agent:\n    image: ghcr.io/kure29/flyx-agent:${version}\n    container_name: flyx-agent\n    restart: unless-stopped\n    network_mode: host\n    cap_add:\n      - NET_ADMIN\n${priv ? "    privileged: true\n" : ""}    volumes:\n      - /etc/flyx-agent:/etc/flyx-agent\n    environment:\n      FLYX_AGENT_ADDR: "${addr}"\n      FLYX_AGENT_SECRET: "${secret}"\nEOF\nchmod 600 /opt/docker/flyx-agent/docker-compose.yaml\ndocker compose -f /opt/docker/flyx-agent/docker-compose.yaml up -d`;
+
+    return {
+      code: 0,
+      msg: "操作成功",
+      data: {
+        script: `curl -L https://github.com/kure29/flyx/releases/download/${version}/install.sh -o ./install.sh && chmod +x ./install.sh && VERSION=${version} ./install.sh -a ${addr} -s ${secret}`,
+        docker: makeDocker(false),
+        dockerPrivileged: makeDocker(true),
+        dockerCompose: makeCompose(false),
+        dockerComposePrivileged: makeCompose(true),
+      },
+      ts: Date.now(),
+    };
+  }
+
+  if (bare === "node/port-mux/get") {
+    let nodeId = 1;
+
+    try {
+      const parsed =
+        typeof config.data === "string"
+          ? JSON.parse(config.data)
+          : (config.data as { nodeId?: number } | undefined);
+
+      if (parsed?.nodeId) nodeId = Number(parsed.nodeId);
+    } catch {
+      // default nodeId = 1
+    }
+
+    return {
+      code: 0,
+      msg: "操作成功",
+      data: {
+        nodeId,
+        enabled: nodeId === 1,
+        listen: "::",
+        port: 443,
+        rules:
+          nodeId === 1
+            ? [
+                {
+                  sni: "panel.demo.flyx.dev",
+                  target: "127.0.0.1:8443",
+                  proxyProtocol: false,
+                  remark: "面板 HTTPS",
+                },
+              ]
+            : [],
+        fallbackTarget: nodeId === 1 ? "127.0.0.1:8443" : "",
+        fallbackProxy: false,
+        status: nodeId === 1 ? "running" : "stopped",
+        lastError: "",
+        synced: true,
+        updatedTime: Date.now(),
+        inbounds:
+          nodeId === 1
+            ? [
+                {
+                  id: 1,
+                  name: "香港 Reality",
+                  kernelType: "xray",
+                  protocol: "vless",
+                  sni: "www.microsoft.com",
+                  muxPort: 45443,
+                  enabled: true,
+                },
+              ]
+            : [],
+      },
+      ts: Date.now(),
+    };
+  }
+
+  if (bare === "node/traffic/history") {
+    let nodeId = 0;
+    let range: "hour" | "day" | "month" = "hour";
+
+    try {
+      const parsed =
+        typeof config.data === "string"
+          ? JSON.parse(config.data)
+          : (config.data as { nodeId?: number; range?: string } | undefined);
+
+      if (parsed?.nodeId) nodeId = Number(parsed.nodeId);
+      if (parsed?.range === "day" || parsed?.range === "month") {
+        range = parsed.range;
+      }
+    } catch {
+      // default values
+    }
+
+    const now = new Date();
+    const scale = nodeId > 0 ? 0.35 + ((nodeId % 3) + 1) * 0.15 : 2.4;
+    const count = range === "hour" ? 24 : range === "day" ? 30 : 12;
+    const unitBytes =
+      range === "hour"
+        ? 450 * 1024 * 1024
+        : range === "day"
+          ? 8.5 * 1024 * 1024 * 1024
+          : 180 * 1024 * 1024 * 1024;
+    const points: Array<{ time: number; up: number; down: number }> = [];
+    let totalUp = 0;
+    let totalDown = 0;
+
+    for (let i = count - 1; i >= 0; i--) {
+      const d = new Date(now);
+
+      if (range === "hour") {
+        d.setMinutes(0, 0, 0);
+        d.setHours(d.getHours() - i);
+      } else if (range === "day") {
+        d.setHours(0, 0, 0, 0);
+        d.setDate(d.getDate() - i);
+      } else {
+        d.setDate(1);
+        d.setHours(0, 0, 0, 0);
+        d.setMonth(d.getMonth() - i);
+      }
+      const wave = 0.55 + 0.45 * Math.sin((i + nodeId + 1) * 0.9);
+      const down = Math.round(unitBytes * scale * wave);
+      const up = Math.round(down * (0.28 + 0.12 * Math.cos((i + 2) * 0.7)));
+
+      totalDown += down;
+      totalUp += up;
+      points.push({ time: d.getTime(), up, down });
+    }
+
+    const periodStart = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      1,
+    ).getTime();
+
+    return {
+      code: 0,
+      msg: "操作成功",
+      data: {
+        range,
+        estimated: false,
+        points,
+        up: totalUp,
+        down: totalDown,
+        since: nodeId > 0 ? periodStart : 0,
+      },
+      ts: Date.now(),
+    };
+  }
 
   if (PROBES[bare]) {
     const [list, field] = PROBES[bare];
@@ -169,13 +349,30 @@ async function answer(config: InternalAxiosRequestConfig) {
   }
   if (entries?.length && !write) {
     const hit = entries.find((e) => e.key === key) ?? entries[0];
+    const cloned = structuredClone(hit.res);
 
-    return shiftTimes(structuredClone(hit.res), fixtures.recordedAt, delta);
+    // Scope forwards & authorized tunnels when browsing as the demo user (xiaoming, id=2).
+    if (role === "user" && Array.isArray(cloned.data)) {
+      if (bare === "forward/list") {
+        cloned.data = (cloned.data as Array<{ userId?: number }>).filter(
+          (item) => item.userId === 2,
+        );
+      } else if (bare === "tunnel/user/tunnel") {
+        cloned.data = (cloned.data as Array<{ id?: number }>).filter(
+          (item) => item.id === 1 || item.id === 2,
+        );
+      }
+    }
+
+    return shiftTimes(cloned, fixtures.recordedAt, delta);
   }
   if (write) {
     if (Date.now() - lastNotice > 4000) {
       lastNotice = Date.now();
-      toast("演示站不会保存修改，刷新后还原", { icon: "ℹ️", id: "demo-write" });
+      toast(t("演示站不会保存修改，刷新后还原"), {
+        icon: "ℹ️",
+        id: "demo-write",
+      });
     }
     let echo: unknown = null;
 

@@ -318,38 +318,51 @@ func (h *Handler) createRelayForward(userID int64, name string, tunnel *tunnelRe
 			return 0, err
 		}
 	}
-	port := inPort
-	if port <= 0 {
-		port = h.pickTunnelPort(tunnel.ID)
-	}
-	if port <= 0 || port > 65535 {
-		return 0, errors.New("没有可用的入口端口")
-	}
-	for _, nodeID := range entryNodes {
-		node, nodeErr := h.getNodeRecord(nodeID)
-		if nodeErr != nil {
-			continue
-		}
-		if err := validateRemoteNodePort(node, port); err != nil {
-			return 0, err
-		}
-		if err := validateLocalNodePort(node, port); err != nil {
-			return 0, err
-		}
-		if err := h.validateForwardPortAvailability(node, port, 0); err != nil {
-			return 0, err
-		}
-	}
+	var (
+		forwardID int64
+		createErr error
+	)
+	func() {
+		h.forwardPortMu.Lock()
+		defer h.forwardPortMu.Unlock()
 
-	now := time.Now().UnixMilli()
-	userName := h.repo.GetUsernameByID(userID)
-	if userName == "" {
-		userName = "admin"
-	}
-	forwardID, err := h.repo.CreateForwardTx(userID, userName, name, tunnel.ID, remoteAddr, "fifo", now,
-		h.repo.NextIndex("forward"), entryNodes, port, "", 0, 0, proxyProtocolSend)
-	if err != nil {
-		return 0, err
+		port := inPort
+		if port <= 0 {
+			port = h.pickTunnelPort(tunnel.ID)
+		}
+		if port <= 0 || port > 65535 {
+			createErr = errors.New("没有可用的入口端口")
+			return
+		}
+		for _, nodeID := range entryNodes {
+			node, nodeErr := h.getNodeRecord(nodeID)
+			if nodeErr != nil {
+				continue
+			}
+			if err := validateRemoteNodePort(node, port); err != nil {
+				createErr = err
+				return
+			}
+			if err := validateLocalNodePort(node, port); err != nil {
+				createErr = err
+				return
+			}
+			if err := h.validateForwardPortAvailability(node, port, 0); err != nil {
+				createErr = err
+				return
+			}
+		}
+
+		now := time.Now().UnixMilli()
+		userName := h.repo.GetUsernameByID(userID)
+		if userName == "" {
+			userName = "admin"
+		}
+		forwardID, createErr = h.repo.CreateForwardTx(userID, userName, name, tunnel.ID, remoteAddr, "fifo", now,
+			h.repo.NextIndex("forward"), entryNodes, port, "", 0, 0, proxyProtocolSend)
+	}()
+	if createErr != nil {
+		return 0, createErr
 	}
 	created, err := h.getForwardRecord(forwardID)
 	if err != nil {
@@ -365,6 +378,9 @@ func (h *Handler) createRelayForward(userID int64, name string, tunnel *tunnelRe
 	}
 	if err := h.syncForwardServices(created, "UpdateService", true); err != nil {
 		_ = h.deleteForwardByID(forwardID)
+		if tunnelIsRealm(tunnel) && len(entryNodes) > 1 {
+			_, _ = h.syncRealmNodes(entryNodes, nil)
+		}
 		return 0, err
 	}
 	return forwardID, nil
@@ -392,8 +408,9 @@ func (h *Handler) removeForwardWithServices(forward *forwardRecord) error {
 	return nil
 }
 
-// inboundRelayUpdate renames a relay and changes its share host. Both only
-// feed share links and subscriptions, so nothing is pushed to the nodes.
+// inboundRelayUpdate renames a relay (and its managed forward rule) and
+// changes its share host. Neither changes node services, so nothing is pushed
+// to the nodes.
 func (h *Handler) inboundRelayUpdate(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		response.WriteJSON(w, response.ErrDefault("请求失败"))
@@ -548,10 +565,10 @@ func (h *Handler) inboundEndpointsForUser(rows []model.NodeInbound, user *kernel
 			pq = kernelSupportsPostQuantumReality(k)
 			postQuantum[row.KernelID] = pq
 		}
-		if row.RelayOnly != 1 && !isLoopbackListen(row.Listen) {
+		if row.RelayOnly != 1 && (!isLoopbackListen(row.Listen) || row.SharePort > 0) {
 			host := inboundShareAddress(&row, node)
 			if host != "" {
-				endpoints = append(endpoints, kernel.Endpoint{Name: row.Name, Host: host, Port: row.Port, Inbound: in, Direct: true, Proxy: proxy, SourceID: row.SourceID, PostQuantumReality: pq, OrderKey: fmt.Sprintf("direct:%d", row.ID)})
+				endpoints = append(endpoints, kernel.Endpoint{Name: row.Name, Host: host, Port: effectiveSharePort(&row), Inbound: in, Direct: true, Proxy: proxy, SourceID: row.SourceID, PostQuantumReality: pq, OrderKey: fmt.Sprintf("direct:%d", row.ID)})
 				kinds = append(kinds, "direct")
 			}
 		}
@@ -569,7 +586,7 @@ func (h *Handler) inboundEndpointsForUser(rows []model.NodeInbound, user *kernel
 					host = rel.ShareHost
 				}
 				// A relay forwards TCP; REALITY still ends at the landing kernel.
-				endpoints = append(endpoints, kernel.Endpoint{Name: name, Host: host, Port: entry.Port, Inbound: in, Proxy: proxy, SourceID: row.SourceID, PostQuantumReality: pq, OrderKey: fmt.Sprintf("relay:%d:%s:%d", rel.ID, entry.Host, entry.Port)})
+				endpoints = append(endpoints, kernel.Endpoint{Name: name, Host: host, Port: entry.Port, Inbound: in, RelayID: rel.ID, Proxy: proxy, SourceID: row.SourceID, PostQuantumReality: pq, OrderKey: fmt.Sprintf("relay:%d:%s:%d", rel.ID, entry.Host, entry.Port)})
 				kinds = append(kinds, "relay")
 			}
 		}
@@ -668,11 +685,20 @@ func (h *Handler) openSubscription(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	pullBlocked := false
+	if r.Method == http.MethodGet {
+		pullBlocked = h.checkAndRecordSubscriptionPull(sub, r, format, now)
+	}
+
 	// A link that stopped working still answers with a profile: one node
 	// named after the reason. An error would leave the client on its old
 	// profile with no hint why.
 	var body, contentType string
-	if reason := subInactiveReason(sub, now); reason != "" {
+	reason := subInactiveReason(sub, now)
+	if reason == "" && pullBlocked {
+		reason = "⚠️ 订阅拉取 IP 数量超限，请联系管理员"
+	}
+	if reason != "" {
 		body, contentType, err = kernel.Subscription(format, nil, kernel.SubOptions{Notices: []string{reason}})
 	} else {
 		p := parsePipeline(sub.Options)
@@ -711,16 +737,18 @@ func constantTimeEqual(a, b string) bool {
 	return v == 0
 }
 
-// installedKernelVersion is a concrete release such as "25.10.15".
-var installedKernelVersion = regexp.MustCompile(`^v?[0-9]+\.[0-9]+(\.[0-9]+)?$`)
+// installedXrayVersion extracts a concrete release such as "25.10.15" from
+// either a bare tag ("v26.9.9") or the first line of `xray version`
+// ("Xray 26.9.9 (Xray, Penetrates Everything.) ...").
+var installedXrayVersion = regexp.MustCompile(`(?i)^(?:xray\s+)?v?([0-9]+\.[0-9]+(?:\.[0-9]+)?)(?:$|\s|-)`)
 
 // kernelSupportsPostQuantumReality: Xray negotiates X25519MLKEM768 in REALITY
-// from 25.5.16 on. Mihomo needs server support for it, so an unknown installed
-// version does not count.
+// from 25.5.16 on (and requires it from 26.9.9 on). Mihomo needs server
+// support for it, so an unknown installed version does not count.
 func kernelSupportsPostQuantumReality(k *model.NodeKernel) bool {
 	if k == nil || k.KernelType != kernel.TypeXray {
 		return false
 	}
-	version := strings.TrimSpace(k.InstalledVersion)
-	return installedKernelVersion.MatchString(version) && !versionBelow(version, 25, 5, 16)
+	m := installedXrayVersion.FindStringSubmatch(strings.TrimSpace(k.InstalledVersion))
+	return m != nil && !versionBelow(m[1], 25, 5, 16)
 }

@@ -1,9 +1,10 @@
 import type * as React from "react";
 
 import { useLayoutEffect, useRef, useState } from "react";
-import { MoreHorizontal, Search, X } from "lucide-react";
+import { ChevronDown, MoreHorizontal, Search, X } from "lucide-react";
 
 import { AnimatedPage } from "@/components/animated-page";
+import { useI18n } from "@/i18n";
 import { Button } from "@/shadcn-bridge/heroui/button";
 import { Checkbox } from "@/shadcn-bridge/heroui/checkbox";
 import {
@@ -46,14 +47,17 @@ export function PageHeader({
   return (
     <div className="mb-6 flex items-center justify-between gap-3">
       <div className="min-w-0">
-        {/* The help line stays as a tooltip: the page itself shows only
-            its title. */}
-        <h1
-          className="page-title text-xl font-semibold tracking-tight"
-          title={typeof description === "string" ? description : undefined}
-        >
+        <h1 className="page-title text-xl font-semibold tracking-tight">
           {title}
         </h1>
+        {description && (
+          <p
+            className="mt-1 hidden truncate text-xs text-default-400 sm:block"
+            title={typeof description === "string" ? description : undefined}
+          >
+            {description}
+          </p>
+        )}
       </div>
       {(primary || secondary) && (
         <div className="flex shrink-0 gap-2">
@@ -71,9 +75,11 @@ export function PageHeader({
           )}
           {primary && (
             <Button
+              className="gap-1.5"
               color="primary"
               isDisabled={primary.disabled}
               size="sm"
+              startContent={primary.icon}
               onPress={primary.onPress}
             >
               {primary.label}
@@ -191,7 +197,7 @@ export function PageTabs<T extends string>({
 export function PageToolbar({
   search,
   onSearch,
-  placeholder = "搜索",
+  placeholder,
   children,
   more,
   primary,
@@ -209,7 +215,9 @@ export function PageToolbar({
    */
   primary?: PageAction;
 }) {
+  const { t } = useI18n();
   const actions = (more ?? []).filter(Boolean);
+  const resolvedPlaceholder = placeholder ?? t("搜索");
 
   return (
     <div className="mb-2 flex flex-wrap items-center gap-2 sm:flex-nowrap">
@@ -217,21 +225,21 @@ export function PageToolbar({
         // With a main action too, the search gets a row of its own on a
         // phone instead of shrinking to its icon.
         <label
-          className={`page-search flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md border border-divider px-2.5 transition-colors focus-within:border-default-400 sm:max-w-xs ${primary ? "basis-full sm:basis-auto" : ""}`}
+          className={`page-search flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md border border-divider px-2.5 transition-[border-color,box-shadow] duration-150 focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/20 sm:max-w-xs ${primary ? "basis-full sm:basis-auto" : ""}`}
         >
           <Search className="h-4 w-4 shrink-0 text-default-400" />
           <input
             className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-default-400"
             enterKeyHint="search"
-            placeholder={placeholder}
+            placeholder={resolvedPlaceholder}
             type="text"
             value={search ?? ""}
             onChange={(e) => onSearch(e.target.value)}
           />
           {search && (
             <button
-              aria-label="清除搜索"
-              className="text-default-400"
+              aria-label={t("清除搜索")}
+              className="text-default-400 transition-colors hover:text-foreground"
               type="button"
               onClick={() => onSearch("")}
             >
@@ -246,15 +254,15 @@ export function PageToolbar({
           <Dropdown placement="bottom-end">
             <DropdownTrigger>
               <button
-                aria-label="更多操作"
-                className="flex h-8 items-center gap-1 rounded-md px-2 text-sm text-default-500 transition-colors hover:bg-default-100 hover:text-foreground"
+                aria-label={t("更多操作")}
+                className="flex h-8 items-center gap-1 rounded-md px-2 text-sm text-default-500 transition-[color,background-color,transform] duration-150 hover:bg-default-100 hover:text-foreground active:scale-[0.97]"
                 type="button"
               >
                 <MoreHorizontal className="h-4 w-4" />
-                <span className="hidden sm:inline">更多</span>
+                <span className="hidden sm:inline">{t("更多")}</span>
               </button>
             </DropdownTrigger>
-            <DropdownMenu aria-label="更多操作">
+            <DropdownMenu aria-label={t("更多操作")}>
               {actions.map((a) => (
                 <DropdownItem
                   key={a.key}
@@ -270,10 +278,11 @@ export function PageToolbar({
         )}
         {primary && (
           <Button
-            className="shrink-0"
+            className="shrink-0 gap-1.5"
             color="primary"
             isDisabled={primary.disabled}
             size="sm"
+            startContent={primary.icon}
             onPress={primary.onPress}
           >
             {primary.label}
@@ -296,7 +305,7 @@ export function ToolbarButton({
 }) {
   return (
     <button
-      className={`flex h-8 shrink-0 items-center gap-1 rounded-md px-2.5 text-sm transition-colors ${
+      className={`flex h-8 shrink-0 items-center gap-1 rounded-md px-2.5 text-sm transition-[color,background-color,transform] duration-150 active:scale-[0.97] ${
         active
           ? "bg-default-100 font-medium text-foreground"
           : "text-default-500 hover:bg-default-100 hover:text-foreground"
@@ -323,12 +332,16 @@ export function SelectionBar({
   actions: PageAction[];
   onExit: () => void;
 }) {
+  const { t } = useI18n();
+
   return (
     <div className="phone-sticky-bar sticky top-0 z-10 mb-2 flex flex-wrap items-center gap-2 border-b border-divider bg-background py-2">
-      <span className="text-sm text-default-600">已选 {count} 个</span>
+      <span className="text-sm text-default-600">
+        {t("已选 {count} 个", { count })}
+      </span>
       <div className="ml-auto flex flex-wrap justify-end gap-2">
         <Button size="sm" variant="flat" onPress={onToggleAll}>
-          {allSelected ? "取消全选" : "全选"}
+          {allSelected ? t("取消全选") : t("全选")}
         </Button>
         {actions.map((a) => (
           <Button
@@ -343,7 +356,7 @@ export function SelectionBar({
           </Button>
         ))}
         <Button size="sm" variant="light" onPress={onExit}>
-          完成
+          {t("完成")}
         </Button>
       </div>
     </div>
@@ -353,9 +366,9 @@ export function SelectionBar({
 export type RowStatus = "ok" | "warn" | "bad" | "off";
 
 const STATUS_DOT: Record<RowStatus, string> = {
-  ok: "bg-success",
-  warn: "bg-warning",
-  bad: "bg-danger",
+  ok: "bg-success ring-[3px] ring-success/20",
+  warn: "bg-warning ring-[3px] ring-warning/20",
+  bad: "bg-danger ring-[3px] ring-danger/20",
   off: "bg-default-300",
 };
 
@@ -392,8 +405,10 @@ export function ListRow({
   return (
     <div
       aria-pressed={selectMode ? selected : undefined}
-      className={`list-row group flex w-full cursor-pointer items-center gap-3 border-b border-divider px-2 py-3 text-left transition-colors ${
-        selected ? "bg-default-100" : "hover:bg-default-50"
+      className={`list-row group flex w-full cursor-pointer items-center gap-3 border-b border-divider px-2.5 py-3 text-left transition-colors last:border-b-0 ${
+        selected
+          ? "bg-default-100"
+          : "hover:bg-default-100/60 dark:hover:bg-default-100/30"
       }`}
       data-selected={selected ? "true" : undefined}
       role="button"
@@ -418,7 +433,7 @@ export function ListRow({
       )}
       {status && (
         <span
-          className={`h-1.5 w-1.5 shrink-0 rounded-full ${STATUS_DOT[status]}`}
+          className={`h-2 w-2 shrink-0 rounded-full ${STATUS_DOT[status]}`}
           title={statusTitle}
         />
       )}
@@ -479,10 +494,16 @@ export function EmptyHint({
   action?: PageAction;
 }) {
   return (
-    <div className="phone-card phone-card-fill flex flex-col items-center gap-3 px-4 py-12 text-center text-sm text-default-400">
-      <p>{text}</p>
+    <div className="phone-card phone-card-fill flex flex-col items-center gap-3 rounded-xl border border-dashed border-divider bg-default-50/40 px-6 py-12 text-center text-sm text-default-400 dark:bg-default-50/20">
+      <p className="max-w-md leading-relaxed">{text}</p>
       {action && (
-        <Button color="primary" size="sm" onPress={action.onPress}>
+        <Button
+          className="gap-1.5"
+          color="primary"
+          size="sm"
+          startContent={action.icon}
+          onPress={action.onPress}
+        >
           {action.label}
         </Button>
       )}
@@ -522,5 +543,411 @@ export function PageShell({
     <AnimatedPage className="px-4 py-6 lg:px-10 lg:py-8">
       {children}
     </AnimatedPage>
+  );
+}
+
+export interface ViewModeOption<T extends string> {
+  key: T;
+  label: string;
+  icon?: React.ReactNode;
+}
+
+/** Compact segmented view switcher (e.g. workbench / cards / table / list). */
+export function ViewModeSwitch<T extends string>({
+  value,
+  options,
+  onChange,
+  ariaLabel,
+}: {
+  value: T;
+  options: Array<ViewModeOption<T>>;
+  onChange: (next: T) => void;
+  ariaLabel?: string;
+}) {
+  return (
+    <div
+      aria-label={ariaLabel}
+      className="inline-flex h-8 shrink-0 items-center rounded-md border border-divider bg-default-50/70 p-0.5 dark:bg-default-100/40"
+      role="group"
+    >
+      {options.map((opt) => {
+        const active = value === opt.key;
+
+        return (
+          <button
+            key={opt.key}
+            aria-pressed={active}
+            className={`inline-flex h-7 items-center gap-1 rounded-[5px] px-2 text-xs transition-colors ${
+              active
+                ? "bg-background font-medium text-foreground shadow-sm dark:bg-default-200"
+                : "text-default-500 hover:text-foreground"
+            }`}
+            title={opt.label}
+            type="button"
+            onClick={() => onChange(opt.key)}
+          >
+            {opt.icon}
+            <span className={opt.icon ? "hidden sm:inline" : ""}>
+              {opt.label}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Native compact select styled to match PageToolbar controls. */
+export function ToolbarSelect({
+  value,
+  options,
+  onChange,
+  ariaLabel,
+  className = "max-w-[9.5rem]",
+}: {
+  value: string;
+  options: Array<{ value: string; label: string }>;
+  onChange: (value: string) => void;
+  ariaLabel: string;
+  className?: string;
+}) {
+  return (
+    <div className={`relative shrink-0 ${className}`}>
+      <select
+        aria-label={ariaLabel}
+        className="h-8 w-full appearance-none truncate rounded-md border border-transparent bg-transparent pl-2.5 pr-7 text-xs text-default-600 outline-none transition-colors hover:bg-default-100 hover:text-foreground focus:border-divider"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      >
+        {options.map((opt) => (
+          <option key={opt.value} value={opt.value}>
+            {opt.label}
+          </option>
+        ))}
+      </select>
+      <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-default-400" />
+    </div>
+  );
+}
+
+export interface FilterPillItem<T extends string> {
+  key: T;
+  label: string;
+  count?: number;
+  tone?: "default" | "success" | "warning" | "danger";
+}
+
+const PILL_DOT: Record<NonNullable<FilterPillItem<string>["tone"]>, string> = {
+  default: "bg-default-400",
+  success: "bg-success",
+  warning: "bg-warning",
+  danger: "bg-danger",
+};
+
+/** Horizontal filter chip strip; wraps cleanly on desktop and scrolls on phones. */
+export function FilterPills<T extends string>({
+  value,
+  items,
+  onChange,
+  ariaLabel,
+  className = "mb-3",
+}: {
+  value: T;
+  items: Array<FilterPillItem<T>>;
+  onChange: (key: T) => void;
+  ariaLabel?: string;
+  className?: string;
+}) {
+  if (items.length === 0) return null;
+
+  return (
+    <nav
+      aria-label={ariaLabel}
+      className={`flex items-center gap-1.5 overflow-x-auto pb-0.5 scrollbar-hide sm:flex-wrap ${className}`}
+    >
+      {items.map((item) => {
+        const active = value === item.key;
+
+        return (
+          <button
+            key={item.key || "__all__"}
+            aria-pressed={active}
+            className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors ${
+              active
+                ? "border-foreground bg-foreground text-background dark:border-default-300 dark:bg-default-200 dark:text-foreground"
+                : "border-divider bg-content1/70 text-default-600 hover:bg-default-100 hover:text-foreground"
+            }`}
+            type="button"
+            onClick={() => onChange(item.key)}
+          >
+            {item.tone && item.tone !== "default" && (
+              <span
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                  active
+                    ? item.tone === "success"
+                      ? "bg-background dark:bg-success"
+                      : item.tone === "warning"
+                        ? "bg-background dark:bg-warning"
+                        : "bg-background dark:bg-danger"
+                    : PILL_DOT[item.tone]
+                }`}
+              />
+            )}
+            <span className="truncate">{item.label}</span>
+            {item.count !== undefined && (
+              <span className="tabular-nums opacity-65">{item.count}</span>
+            )}
+          </button>
+        );
+      })}
+    </nav>
+  );
+}
+
+export interface SummaryStatItem {
+  key: string;
+  label: string;
+  value: React.ReactNode;
+  sub?: React.ReactNode;
+  tone?: "default" | "success" | "warning" | "danger";
+  active?: boolean;
+  onPress?: () => void;
+}
+
+const STAT_TONE: Record<NonNullable<SummaryStatItem["tone"]>, string> = {
+  default: "text-foreground",
+  success: "text-success",
+  warning: "text-warning-600 dark:text-warning",
+  danger: "text-danger",
+};
+
+/** Compact KPI summary strip above lists/grids; items can act as quick filters. */
+export function SummaryStrip({
+  items,
+  className = "mb-3",
+}: {
+  items: SummaryStatItem[];
+  className?: string;
+}) {
+  return (
+    <div
+      className={`grid grid-cols-2 gap-2 sm:gap-2.5 lg:grid-cols-4 ${className}`}
+    >
+      {items.map((item) => {
+        const interactive = Boolean(item.onPress);
+        const cls = `phone-card phone-card-fill rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
+          item.active
+            ? "border-foreground bg-default-100/80 dark:border-default-300 dark:bg-default-100/50"
+            : "border-divider bg-content1"
+        } ${
+          interactive
+            ? "cursor-pointer hover:border-default-400"
+            : "cursor-default"
+        }`;
+
+        const inner = (
+          <>
+            <div className="truncate text-xs text-default-500">
+              {item.label}
+            </div>
+            <div
+              className={`mt-0.5 truncate text-base font-semibold tabular-nums ${
+                STAT_TONE[item.tone ?? "default"]
+              }`}
+            >
+              {item.value}
+            </div>
+            {item.sub && (
+              <div className="mt-0.5 truncate text-[11px] tabular-nums text-default-400">
+                {item.sub}
+              </div>
+            )}
+          </>
+        );
+
+        if (interactive) {
+          return (
+            <button
+              key={item.key}
+              aria-pressed={item.active}
+              className={cls}
+              type="button"
+              onClick={item.onPress}
+            >
+              {inner}
+            </button>
+          );
+        }
+
+        return (
+          <div key={item.key} className={cls}>
+            {inner}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+export interface WorkbenchNavItem {
+  key: string;
+  label: string;
+  count: number;
+  meta?: string;
+  status?: RowStatus;
+}
+
+/**
+ * Responsive master-detail workbench: sticky group sidebar on lg+ screens,
+ * horizontal scrollable pill bar on smaller screens.
+ */
+export function WorkbenchLayout({
+  navTitle,
+  navSummary,
+  items,
+  value,
+  onChange,
+  allLabel,
+  allCount,
+  children,
+}: {
+  navTitle: string;
+  navSummary?: string;
+  items: WorkbenchNavItem[];
+  value: string;
+  onChange: (key: string) => void;
+  allLabel: string;
+  allCount: number;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:gap-4">
+      {/* Mobile / tablet horizontal rail */}
+      <nav
+        aria-label={navTitle}
+        className="flex items-center gap-1.5 overflow-x-auto pb-0.5 scrollbar-hide lg:hidden"
+      >
+        <button
+          aria-pressed={value === ""}
+          className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors ${
+            value === ""
+              ? "border-foreground bg-foreground text-background dark:border-default-300 dark:bg-default-200 dark:text-foreground"
+              : "border-divider bg-content1 text-default-600"
+          }`}
+          type="button"
+          onClick={() => onChange("")}
+        >
+          <span>{allLabel}</span>
+          <span className="tabular-nums opacity-70">{allCount}</span>
+        </button>
+        {items.map((item) => {
+          const active = value === item.key;
+
+          return (
+            <button
+              key={item.key}
+              aria-pressed={active}
+              className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors ${
+                active
+                  ? "border-foreground bg-foreground text-background dark:border-default-300 dark:bg-default-200 dark:text-foreground"
+                  : "border-divider bg-content1 text-default-600"
+              }`}
+              type="button"
+              onClick={() => onChange(item.key)}
+            >
+              {item.status && (
+                <span
+                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                    active
+                      ? item.status === "bad"
+                        ? "bg-background dark:bg-danger"
+                        : item.status === "warn"
+                          ? "bg-background dark:bg-warning"
+                          : item.status === "ok"
+                            ? "bg-background dark:bg-success"
+                            : "bg-background dark:bg-default-500"
+                      : STATUS_DOT[item.status]
+                  }`}
+                />
+              )}
+              <span className="max-w-[10rem] truncate">{item.label}</span>
+              <span className="tabular-nums opacity-70">{item.count}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Desktop sticky sidebar */}
+      <aside
+        aria-label={navTitle}
+        className="hidden w-56 shrink-0 rounded-xl border border-divider bg-content1 p-2 lg:sticky lg:top-4 lg:block xl:w-60"
+      >
+        <div className="mb-1 flex items-center justify-between px-2 py-1 text-xs font-medium text-default-500">
+          <span className="truncate">{navTitle}</span>
+          {navSummary && (
+            <span className="shrink-0 tabular-nums text-default-400">
+              {navSummary}
+            </span>
+          )}
+        </div>
+        <div className="desktop-scrollbar max-h-[calc(100dvh-14rem)] space-y-0.5 overflow-y-auto pr-0.5">
+          <button
+            aria-pressed={value === ""}
+            className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors ${
+              value === ""
+                ? "bg-foreground font-medium text-background dark:bg-default-200 dark:text-foreground"
+                : "text-default-700 hover:bg-default-100"
+            }`}
+            type="button"
+            onClick={() => onChange("")}
+          >
+            <span className="truncate">{allLabel}</span>
+            <span className="shrink-0 tabular-nums opacity-75">{allCount}</span>
+          </button>
+          {items.map((item) => {
+            const active = value === item.key;
+
+            return (
+              <button
+                key={item.key}
+                aria-pressed={active}
+                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors ${
+                  active
+                    ? "bg-foreground font-medium text-background dark:bg-default-200 dark:text-foreground"
+                    : "text-default-700 hover:bg-default-100"
+                }`}
+                title={item.label}
+                type="button"
+                onClick={() => onChange(item.key)}
+              >
+                <span className="flex min-w-0 items-center gap-1.5">
+                  {item.status && (
+                    <span
+                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                        active
+                          ? item.status === "bad"
+                            ? "bg-background dark:bg-danger"
+                            : item.status === "warn"
+                              ? "bg-background dark:bg-warning"
+                              : item.status === "ok"
+                                ? "bg-background dark:bg-success"
+                                : "bg-background dark:bg-default-500"
+                          : STATUS_DOT[item.status]
+                      }`}
+                    />
+                  )}
+                  <span className="truncate">{item.label}</span>
+                </span>
+                <span className="shrink-0 tabular-nums opacity-75">
+                  {item.meta ? `${item.count} · ${item.meta}` : item.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </aside>
+
+      <div className="min-w-0 flex-1">{children}</div>
+    </div>
   );
 }

@@ -51,10 +51,7 @@ export default defineConfig({
     }),
   ],
   // The online demo is served from the docs site (VITE_BASE=/flyx/demo/).
-  // build 用占位符，paneld 启动时替换成真实前缀；dev / 显式 VITE_BASE 时按需覆盖
-  base:
-    process.env.VITE_BASE ||
-    (process.env.NODE_ENV === "production" ? "/__FLVX_BASE__/" : "/"),
+  base: process.env.VITE_BASE || (process.env.NODE_ENV === "production" ? "/__FLVX_BASE__/" : "/"),
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),

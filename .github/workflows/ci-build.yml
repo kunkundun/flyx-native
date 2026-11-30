@@ -78,6 +78,9 @@ jobs:
           go-version: '1.25'
           cache-dependency-path: go-backend/go.sum
 
+      - name: Download dependencies
+        run: go mod download
+
       # 面板前端会 go:embed 进 paneld，Go 任务需要先产出 dist
       - name: Setup Node.js for embedding
         uses: actions/setup-node@v5
@@ -93,8 +96,6 @@ jobs:
           mkdir -p go-backend/internal/webserver/dist
           cp -R vite-frontend/dist/. go-backend/internal/webserver/dist/
 
-      - name: Download dependencies
-        run: go mod download
 
       - name: Check formatting
         run: test -z "$(gofmt -l .)" || { gofmt -l .; echo "run gofmt -w on the files above"; exit 1; }
@@ -144,7 +145,7 @@ jobs:
       - name: Download dependencies
         run: go mod download
 
-      # 面板前端会 go:embed 进 paneld，编译前先生成 dist
+      # 面板前端会 go:embed 进 paneld，Go 任务需要先产出 dist
       - name: Setup Node.js for embedding
         uses: actions/setup-node@v5
         with:

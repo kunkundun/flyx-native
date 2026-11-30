@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"regexp"
 	"strings"
@@ -57,9 +58,11 @@ func (r *logRing) tail(n int) []string {
 type process struct {
 	bin    string
 	args   []string
+	env    []string
 	dir    string
 	logs   *logRing
-	prefix string // prepended to output lines when a kernel runs several processes
+	prefix string            // prepended to output lines when a kernel runs several processes
+	onLine func(string) bool // optional line observer; returns true to omit line from logs
 
 	mu        sync.Mutex
 	cmd       *exec.Cmd
@@ -125,8 +128,17 @@ func (p *process) supervise() {
 }
 
 func (p *process) runOnce() error {
+	select {
+	case <-p.stopCh:
+		return nil
+	default:
+	}
+
 	cmd := exec.Command(p.bin, p.args...)
 	cmd.Dir = p.dir
+	if len(p.env) > 0 {
+		cmd.Env = append(os.Environ(), p.env...)
+	}
 	cmd.SysProcAttr = sysProcAttr()
 	pr, pw := io.Pipe()
 	cmd.Stdout = pw
@@ -142,7 +154,16 @@ func (p *process) runOnce() error {
 	p.running = true
 	p.pid = cmd.Process.Pid
 	p.startedAt = time.Now().UnixMilli()
+	var stopped bool
+	select {
+	case <-p.stopCh:
+		stopped = true
+	default:
+	}
 	p.mu.Unlock()
+	if stopped {
+		signalGroup(cmd.Process.Pid, syscall.SIGTERM)
+	}
 
 	scanDone := make(chan struct{})
 	go func() {
@@ -151,6 +172,9 @@ func (p *process) runOnce() error {
 		sc.Buffer(make([]byte, 64*1024), 1024*1024)
 		for sc.Scan() {
 			if line := strings.TrimRight(sc.Text(), "\r"); line != "" {
+				if p.onLine != nil && p.onLine(line) {
+					continue
+				}
 				p.logs.add(p.prefix + line)
 			}
 		}

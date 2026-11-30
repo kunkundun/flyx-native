@@ -33,12 +33,24 @@ func (r *Repository) exportInbounds() (*model.InboundsBackup, error) {
 		out.Inbounds = append(out.Inbounds, model.InboundBackup{
 			ID: i.ID, KernelID: i.KernelID, NodeID: i.NodeID, Name: i.Name, Protocol: i.Protocol,
 			Listen: i.Listen, Port: i.Port, Transport: i.Transport, Security: i.Security,
-			Settings: i.Settings, Extra: i.Extra, ShareHost: i.ShareHost, ShareAddressMode: i.ShareAddressMode, Remark: i.Remark,
+			Settings: i.Settings, Extra: i.Extra, ShareHost: i.ShareHost, ShareAddressMode: i.ShareAddressMode, SharePort: i.SharePort, MuxPort: i.MuxPort, Remark: i.Remark,
 			RelayOnly: i.RelayOnly, AcceptProxyProtocol: i.AcceptProxyProtocol,
 			RelayWhitelist: i.RelayWhitelist, WhitelistExtra: i.WhitelistExtra, Enabled: i.Enabled,
 			UploadBytes: i.UploadBytes, DownloadBytes: i.DownloadBytes, Inx: i.Inx,
 			CreatedTime: i.CreatedTime, SourceID: i.SourceID, ImportedName: i.ImportedName, OutboundID: i.OutboundID, SplitRules: i.SplitRules, OutboundIPStrategy: i.OutboundIPStrategy, Tags: i.Tags,
 			DefaultBlock: i.DefaultBlock, RateUpMbps: i.RateUpMbps, RateDownMbps: i.RateDownMbps,
+		})
+	}
+
+	var portMuxes []model.NodePortMux
+	if err := r.db.Order("node_id ASC").Find(&portMuxes).Error; err != nil {
+		return nil, err
+	}
+	for _, m := range portMuxes {
+		out.PortMuxes = append(out.PortMuxes, model.NodePortMuxBackup{
+			NodeID: m.NodeID, Enabled: m.Enabled, Listen: m.Listen, Port: m.Port,
+			Rules: m.Rules, FallbackTarget: m.FallbackTarget, FallbackProxy: m.FallbackProxy,
+			CreatedTime: m.CreatedTime,
 		})
 	}
 
@@ -100,9 +112,11 @@ func (r *Repository) exportInbounds() (*model.InboundsBackup, error) {
 		out.Subscriptions = append(out.Subscriptions, model.SubscriptionBackup{
 			ID: sub.ID, Name: sub.Name, Kind: sub.Kind, Token: sub.Token, UUID: sub.UUID, Password: sub.Password,
 			SourceAll: sub.SourceAll, InboundIDs: sub.InboundIDs, SourceIDs: sub.SourceIDs, GroupIDs: sub.GroupIDs, Options: sub.Options, ExpireTime: sub.ExpireTime,
-			Enabled: sub.Enabled, Remark: sub.Remark, Inx: sub.Inx, CreatedTime: sub.CreatedTime,
+			Enabled: sub.Enabled, Remark: sub.Remark, Pinned: sub.Pinned, GroupName: sub.GroupName, Tags: sub.Tags, Inx: sub.Inx, CreatedTime: sub.CreatedTime,
 			UploadBytes: sub.UploadBytes, DownloadBytes: sub.DownloadBytes, TrafficLimit: sub.TrafficLimit,
-			ResetDay: sub.ResetDay, TrafficResetTime: sub.TrafficResetTime, TrafficSince: sub.TrafficSince, UserID: sub.UserID,
+			ResetDay: sub.ResetDay, TrafficResetTime: sub.TrafficResetTime, TrafficSince: sub.TrafficSince,
+			MaxOnlineIPs: sub.MaxOnlineIPs, IPAction: sub.IPAction, IPSuspendMinutes: sub.IPSuspendMinutes, MaxPullIPs: sub.MaxPullIPs,
+			UserID: sub.UserID,
 		})
 	}
 	return out, nil
@@ -186,7 +200,7 @@ func importInbounds(tx *gorm.DB, b *model.InboundsBackup, now int64) (int, error
 		item := model.NodeInbound{
 			ID: i.ID, KernelID: i.KernelID, NodeID: i.NodeID, Name: i.Name, Protocol: i.Protocol,
 			Listen: listen, Port: i.Port, Transport: i.Transport, Security: i.Security,
-			Settings: i.Settings, Extra: i.Extra, ShareHost: i.ShareHost, ShareAddressMode: i.ShareAddressMode, Remark: i.Remark,
+			Settings: i.Settings, Extra: i.Extra, ShareHost: i.ShareHost, ShareAddressMode: i.ShareAddressMode, SharePort: i.SharePort, MuxPort: i.MuxPort, Remark: i.Remark,
 			RelayOnly: i.RelayOnly, AcceptProxyProtocol: i.AcceptProxyProtocol,
 			RelayWhitelist: i.RelayWhitelist, WhitelistExtra: i.WhitelistExtra, Enabled: i.Enabled,
 			UploadBytes: i.UploadBytes, DownloadBytes: i.DownloadBytes, Inx: i.Inx,
@@ -198,10 +212,39 @@ func importInbounds(tx *gorm.DB, b *model.InboundsBackup, now int64) (int, error
 			Columns: []clause.Column{{Name: "id"}},
 			DoUpdates: clause.AssignmentColumns([]string{
 				"kernel_id", "node_id", "name", "protocol", "listen", "port", "transport", "security",
-				"settings", "extra", "share_host", "share_address_mode", "remark", "relay_only", "accept_proxy_protocol",
+				"settings", "extra", "share_host", "share_address_mode", "share_port", "mux_port", "remark", "relay_only", "accept_proxy_protocol",
 				"relay_whitelist", "whitelist_extra", "enabled", "upload_bytes", "download_bytes",
 				"inx", "updated_time", "source_id", "imported_name", "outbound_id", "split_rules", "outbound_ip_strategy", "tags",
 				"default_block", "rate_up_mbps", "rate_down_mbps",
+			}),
+		}).Create(&item).Error; err != nil {
+			return 0, err
+		}
+	}
+
+	for _, pm := range b.PortMuxes {
+		listen := pm.Listen
+		if listen == "" {
+			listen = "::"
+		}
+		port := pm.Port
+		if port <= 0 {
+			port = 443
+		}
+		status := "stopped"
+		if pm.Enabled == 1 {
+			status = "pending"
+		}
+		item := model.NodePortMux{
+			NodeID: pm.NodeID, Enabled: pm.Enabled, Listen: listen, Port: port,
+			Rules: pm.Rules, FallbackTarget: pm.FallbackTarget, FallbackProxy: pm.FallbackProxy,
+			Status: status, CreatedTime: pm.CreatedTime, UpdatedTime: now,
+		}
+		if err := tx.Clauses(clause.OnConflict{
+			Columns: []clause.Column{{Name: "node_id"}},
+			DoUpdates: clause.AssignmentColumns([]string{
+				"enabled", "listen", "port", "rules", "fallback_target", "fallback_proxy",
+				"status", "last_error", "config_hash", "applied_hash", "updated_time",
 			}),
 		}).Create(&item).Error; err != nil {
 			return 0, err
@@ -223,6 +266,9 @@ func importInbounds(tx *gorm.DB, b *model.InboundsBackup, now int64) (int, error
 		}).Create(&item).Error; err != nil {
 			return 0, err
 		}
+	}
+	if err := syncManagedRelayForwardNamesTx(tx, now); err != nil {
+		return 0, err
 	}
 
 	// Counter baselines keep the next traffic sample from being counted
@@ -276,9 +322,11 @@ func importInbounds(tx *gorm.DB, b *model.InboundsBackup, now int64) (int, error
 		item := model.Subscription{
 			Name: sb.Name, Kind: sb.Kind, Token: sb.Token, UUID: sb.UUID, Password: sb.Password,
 			SourceAll: sb.SourceAll, InboundIDs: sb.InboundIDs, SourceIDs: sb.SourceIDs, GroupIDs: sb.GroupIDs, Options: sb.Options, ExpireTime: sb.ExpireTime,
-			Enabled: sb.Enabled, Remark: sb.Remark, Inx: sb.Inx, CreatedTime: sb.CreatedTime, UpdatedTime: now,
+			Enabled: sb.Enabled, Remark: sb.Remark, Pinned: sb.Pinned, GroupName: sb.GroupName, Tags: sb.Tags, Inx: sb.Inx, CreatedTime: sb.CreatedTime, UpdatedTime: now,
 			UploadBytes: sb.UploadBytes, DownloadBytes: sb.DownloadBytes, TrafficLimit: sb.TrafficLimit,
-			ResetDay: sb.ResetDay, TrafficResetTime: sb.TrafficResetTime, TrafficSince: sb.TrafficSince, UserID: sb.UserID,
+			ResetDay: sb.ResetDay, TrafficResetTime: sb.TrafficResetTime, TrafficSince: sb.TrafficSince,
+			MaxOnlineIPs: sb.MaxOnlineIPs, IPAction: sb.IPAction, IPSuspendMinutes: sb.IPSuspendMinutes, MaxPullIPs: sb.MaxPullIPs,
+			UserID: sb.UserID,
 		}
 		// Every subscription has its own credentials (older backups may
 		// carry owner-credential ones).

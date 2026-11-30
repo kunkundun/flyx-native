@@ -264,7 +264,7 @@ func newUUID() string {
 // subActive reports whether the link works (and, for share subscriptions,
 // whether its credentials must be on the kernels).
 func subActive(s *model.Subscription, now time.Time) bool {
-	return s.Enabled == 1 && (s.ExpireTime == 0 || s.ExpireTime > now.UnixMilli()) && !subOverQuota(s)
+	return s.Enabled == 1 && (s.ExpireTime == 0 || s.ExpireTime > now.UnixMilli()) && !subOverQuota(s) && !subIPSuspended(s, now)
 }
 
 // subInactiveReason is why the link no longer works, as the name of the
@@ -276,6 +276,8 @@ func subInactiveReason(s *model.Subscription, now time.Time) string {
 		return ""
 	case s.Enabled != 1:
 		return "⚠️ 订阅已停用，请联系管理员"
+	case subIPSuspended(s, now):
+		return fmt.Sprintf("⚠️ 在线 IP 超限，暂停至 %s", time.UnixMilli(s.IPSuspendedUntil).Format("15:04"))
 	case subOverQuota(s):
 		return "⚠️ 流量已用完，请联系管理员"
 	}
@@ -350,13 +352,22 @@ func kernelUser(s *model.Subscription) kernel.User {
 // activeUsersByInbound maps inbound ids to the share subscriptions whose
 // credentials the kernels must currently accept.
 func (h *Handler) activeUsersByInbound(now time.Time) map[int64][]kernel.User {
+	users, _ := h.activeUsersByInboundWithTracking(now)
+	return users
+}
+
+// activeUsersByInboundWithTracking also reports which inbounds serve at least
+// one active share subscription with MaxOnlineIPs > 0 so sing-box kernels can
+// enable info-level connection logging only where needed.
+func (h *Handler) activeUsersByInboundWithTracking(now time.Time) (map[int64][]kernel.User, map[int64]bool) {
 	subs, err := h.repo.ListSubscriptions()
 	if err != nil {
 		log.Printf("subscription lookup failed: %v", err)
-		return nil
+		return nil, nil
 	}
 	var c *subContext
 	out := map[int64][]kernel.User{}
+	tracked := map[int64]bool{}
 	for i := range subs {
 		s := &subs[i]
 		if !isShare(s) || !subActive(s, now) {
@@ -364,14 +375,17 @@ func (h *Handler) activeUsersByInbound(now time.Time) map[int64][]kernel.User {
 		}
 		if c == nil {
 			if c, err = h.loadSubContext(); err != nil {
-				return nil
+				return nil, nil
 			}
 		}
 		for _, id := range c.inboundIDs(s) {
 			out[id] = append(out[id], kernelUser(s))
+			if s.MaxOnlineIPs > 0 {
+				tracked[id] = true
+			}
 		}
 	}
-	return out
+	return out, tracked
 }
 
 // applyKernelsForInbounds pushes the kernels serving the given inbounds,
@@ -416,6 +430,11 @@ func (h *Handler) syncSubscriptions(now time.Time) {
 				if h.notifier != nil {
 					h.notifier.clearAlerts(fmt.Sprintf("subflow:%d:", s.ID))
 				}
+			}
+		}
+		if s.IPSuspendedUntil > 0 && !subIPSuspended(s, now) {
+			if err := h.repo.SetSubscriptionIPSuspendedUntil(s.ID, 0, now.UnixMilli()); err == nil {
+				s.IPSuspendedUntil = 0
 			}
 		}
 		active := boolToInt(isShare(s) && subActive(s, now))
@@ -469,6 +488,9 @@ type subscriptionView struct {
 	Enabled    bool        `json:"enabled"`
 	Active     bool        `json:"active"`
 	Remark     string      `json:"remark"`
+	Pinned     bool        `json:"pinned"`
+	Group      string      `json:"group"`
+	Tags       []string    `json:"tags"`
 	NodeCount  int         `json:"nodeCount"`
 	// Traffic (share subscriptions; bytes).
 	UploadBytes   int64 `json:"uploadBytes"`
@@ -478,9 +500,67 @@ type subscriptionView struct {
 	OverQuota     bool  `json:"overQuota"`
 	// TrafficSince is when the traffic above started counting (unix ms).
 	TrafficSince int64 `json:"trafficSince"`
+	// Online IP protection & 24h pull audit.
+	MaxOnlineIPs     int    `json:"maxOnlineIps"`
+	IPAction         string `json:"ipAction"`
+	IPSuspendMinutes int    `json:"ipSuspendMinutes"`
+	IPSuspendedUntil int64  `json:"ipSuspendedUntil"`
+	MaxPullIPs       int    `json:"maxPullIps"`
+	OnlineIPCount    int    `json:"onlineIpCount"`
+	PullIPCount24h   int    `json:"pullIpCount24h"`
 	// UserID / UserName: the panel user it is assigned to (0 = none).
 	UserID   int64  `json:"userId"`
 	UserName string `json:"userName,omitempty"`
+}
+
+func normalizeSubscriptionGroup(raw string) (string, error) {
+	g := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(raw, "\n", ""), "\r", ""))
+	if len([]rune(g)) > 50 {
+		return "", errText("分组名称最多 50 个字")
+	}
+	return g, nil
+}
+
+func parseSubscriptionTags(raw string) []string {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, part := range strings.Split(raw, ",") {
+		tag := strings.TrimSpace(part)
+		if tag == "" || seen[tag] {
+			continue
+		}
+		seen[tag] = true
+		out = append(out, tag)
+	}
+	return out
+}
+
+func normalizeSubscriptionTags(tags []string) ([]string, error) {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, raw := range tags {
+		// Split on English/Chinese commas so pasted comma lists work seamlessly.
+		raw = strings.ReplaceAll(raw, "，", ",")
+		for _, part := range strings.Split(raw, ",") {
+			tag := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(part, "\n", ""), "\r", ""))
+			if tag == "" || seen[tag] {
+				continue
+			}
+			if len([]rune(tag)) > 30 {
+				return nil, errText("单个标签最多 30 个字")
+			}
+			seen[tag] = true
+			out = append(out, tag)
+			if len(out) > 10 {
+				return nil, errText("每个订阅最多 10 个标签")
+			}
+		}
+	}
+	return out, nil
+}
+
+func formatSubscriptionTags(tags []string) string {
+	return strings.Join(tags, ",")
 }
 
 // withUserName fills in the assigned user's name.
@@ -496,6 +576,20 @@ func (h *Handler) withUserName(v subscriptionView, names map[int64]string) subsc
 }
 
 func (h *Handler) subscriptionView(s *model.Subscription, c *subContext, now time.Time) subscriptionView {
+	onlineCount := 0
+	if store := h.onlineIPStore(); store != nil {
+		onlineCount = len(store.onlineIPsForSub(s.ID, now))
+	}
+	pullCount := 0
+	if h.repo != nil && s.ID > 0 {
+		if recentIPs, err := h.repo.ListRecentSubscriptionPullIPs(s.ID, now.Add(-subPullWindow).UnixMilli()); err == nil {
+			pullCount = countDistinctSubscriptionIPs(recentIPs)
+		}
+	}
+	return h.subscriptionViewWithIPStats(s, c, now, onlineCount, pullCount)
+}
+
+func (h *Handler) subscriptionViewWithIPStats(s *model.Subscription, c *subContext, now time.Time, onlineCount, pullCount int) subscriptionView {
 	ids := c.inboundIDs(s)
 	byID := make(map[int64]model.NodeInbound, len(c.rows))
 	for _, r := range c.rows {
@@ -517,13 +611,21 @@ func (h *Handler) subscriptionView(s *model.Subscription, c *subContext, now tim
 		groupIDs = append(groupIDs, g.ID)
 	}
 	pipe := parsePipeline(s.Options)
+	suspendedUntil := int64(0)
+	if subIPSuspended(s, now) {
+		suspendedUntil = s.IPSuspendedUntil
+	}
 	return subscriptionView{
 		ID: s.ID, Name: s.Name, Kind: s.Kind, Token: s.Token, Path: "/api/v1/open_api/sub/" + s.Token,
 		GroupIDs: groupIDs, SharedIDs: shared, Options: pipe,
 		ExpireTime: s.ExpireTime, Enabled: s.Enabled == 1, Active: subActive(s, now), Remark: s.Remark,
+		Pinned: s.Pinned == 1, Group: s.GroupName, Tags: parseSubscriptionTags(s.Tags),
 		NodeCount:   len(kernel.ApplySubOptions(h.subNodes(c, s), pipe.options())),
 		UploadBytes: s.UploadBytes, DownloadBytes: s.DownloadBytes, TrafficLimit: s.TrafficLimit,
 		ResetDay: s.ResetDay, OverQuota: subOverQuota(s), UserID: s.UserID, TrafficSince: subTrafficSince(s),
+		MaxOnlineIPs: s.MaxOnlineIPs, IPAction: effectiveIPAction(s.IPAction),
+		IPSuspendMinutes: effectiveIPSuspendMinutes(s.IPSuspendMinutes), IPSuspendedUntil: suspendedUntil,
+		MaxPullIPs: s.MaxPullIPs, OnlineIPCount: onlineCount, PullIPCount24h: pullCount,
 	}
 }
 
@@ -553,9 +655,13 @@ func (h *Handler) subscriptionList(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now()
 	names, _ := h.repo.UserNames()
+	onlineCounts := h.onlineIPStore().onlineIPCounts(now)
+	recentPullBySub, _ := h.repo.ListAllRecentSubscriptionPullIPs(now.Add(-subPullWindow).UnixMilli())
 	items := make([]subscriptionView, 0, len(subs))
 	for i := range subs {
-		items = append(items, h.withUserName(h.subscriptionView(&subs[i], c, now), names))
+		s := &subs[i]
+		pullCount := countDistinctSubscriptionIPs(recentPullBySub[s.ID])
+		items = append(items, h.withUserName(h.subscriptionViewWithIPStats(s, c, now, onlineCounts[s.ID], pullCount), names))
 	}
 	response.WriteJSON(w, response.OK(map[string]interface{}{
 		"items":      items,
@@ -573,9 +679,18 @@ type subscriptionRequest struct {
 	ExpireTime int64       `json:"expireTime"`
 	Enabled    *bool       `json:"enabled"`
 	Remark     string      `json:"remark"`
+	Pinned     *bool       `json:"pinned"`
+	Group      *string     `json:"group"`
+	Tags       *[]string   `json:"tags"`
 	// TrafficLimit is in bytes (0 = unlimited); ResetDay 1-28 (0 = never).
 	TrafficLimit int64 `json:"trafficLimit"`
 	ResetDay     int   `json:"resetDay"`
+	// Online IP protection & 24h pull IP cap.
+	MaxOnlineIPs     *int    `json:"maxOnlineIps"`
+	IPAction         *string `json:"ipAction"`
+	IPSuspendMinutes *int    `json:"ipSuspendMinutes"`
+	MaxPullIPs       *int    `json:"maxPullIps"`
+	UserID           *int64  `json:"userId"`
 }
 
 // validate checks the request and keeps the node groups that exist.
@@ -594,6 +709,42 @@ func (req *subscriptionRequest) validate(c *subContext) error {
 	}
 	if req.ResetDay < 0 || req.ResetDay > 28 {
 		return errText("每月重置日只能是 1–28 号")
+	}
+	if req.MaxOnlineIPs != nil {
+		if *req.MaxOnlineIPs < 0 || *req.MaxOnlineIPs > maxOnlineIPsLimit {
+			return errText("在线 IP 上限需在 0–1000 之间")
+		}
+	}
+	if req.IPAction != nil {
+		norm, err := normalizeIPAction(*req.IPAction)
+		if err != nil {
+			return err
+		}
+		req.IPAction = &norm
+	}
+	if req.IPSuspendMinutes != nil {
+		if *req.IPSuspendMinutes < 0 || *req.IPSuspendMinutes > maxIPSuspendMinutes {
+			return errText("暂停时长需在 0–10080 分钟之间")
+		}
+	}
+	if req.MaxPullIPs != nil {
+		if *req.MaxPullIPs < 0 || *req.MaxPullIPs > maxPullIPsLimit {
+			return errText("24 小时拉取 IP 上限需在 0–1000 之间")
+		}
+	}
+	if req.Group != nil {
+		norm, err := normalizeSubscriptionGroup(*req.Group)
+		if err != nil {
+			return err
+		}
+		req.Group = &norm
+	}
+	if req.Tags != nil {
+		norm, err := normalizeSubscriptionTags(*req.Tags)
+		if err != nil {
+			return err
+		}
+		req.Tags = &norm
 	}
 	if err := req.Options.normalize(); err != nil {
 		return err
@@ -664,6 +815,15 @@ func (h *Handler) subscriptionSave(w http.ResponseWriter, r *http.Request) {
 	s.Options = string(opts)
 	s.ExpireTime = req.ExpireTime
 	s.Remark = strings.TrimSpace(req.Remark)
+	if req.Pinned != nil {
+		s.Pinned = boolToInt(*req.Pinned)
+	}
+	if req.Group != nil {
+		s.GroupName = *req.Group
+	}
+	if req.Tags != nil {
+		s.Tags = formatSubscriptionTags(*req.Tags)
+	}
 	s.TrafficLimit = req.TrafficLimit
 	if req.ResetDay != s.ResetDay && req.ResetDay > 0 {
 		// Count from now: a newly set reset day must not wipe this month.
@@ -671,8 +831,35 @@ func (h *Handler) subscriptionSave(w http.ResponseWriter, r *http.Request) {
 		_ = h.repo.MarkSubscriptionResetTime(s.ID, s.TrafficResetTime)
 	}
 	s.ResetDay = req.ResetDay
+	if req.MaxOnlineIPs != nil {
+		s.MaxOnlineIPs = *req.MaxOnlineIPs
+		if s.MaxOnlineIPs == 0 {
+			s.IPSuspendedUntil = 0
+			h.onlineIPStore().clearBreach(s.ID)
+		}
+	}
+	if req.IPAction != nil {
+		s.IPAction = *req.IPAction
+	}
+	if req.IPSuspendMinutes != nil {
+		s.IPSuspendMinutes = *req.IPSuspendMinutes
+	}
+	if req.MaxPullIPs != nil {
+		s.MaxPullIPs = *req.MaxPullIPs
+	}
 	if req.Enabled != nil {
 		s.Enabled = boolToInt(*req.Enabled)
+		if *req.Enabled {
+			s.IPSuspendedUntil = 0
+			h.onlineIPStore().clearBreach(s.ID)
+		}
+	}
+	if req.UserID != nil {
+		if *req.UserID > 0 {
+			s.UserID = *req.UserID
+		} else {
+			s.UserID = 0
+		}
 	}
 	s.UpdatedTime = now.UnixMilli()
 	s.AppliedActive = boolToInt(isShare(s) && subActive(s, now))
@@ -684,7 +871,11 @@ func (h *Handler) subscriptionSave(w http.ResponseWriter, r *http.Request) {
 	if isShare(s) {
 		push = append(push, c.inboundIDs(s)...)
 	}
-	h.respondAfterSubPush(w, push, h.withUserName(h.subscriptionView(s, c, now), nil))
+	var names map[int64]string
+	if s.UserID > 0 {
+		names, _ = h.repo.UserNames()
+	}
+	h.respondAfterSubPush(w, push, h.withUserName(h.subscriptionView(s, c, now), names))
 }
 
 func (h *Handler) respondAfterSubPush(w http.ResponseWriter, inboundIDs []int64, data interface{}) {
@@ -951,4 +1142,172 @@ func (h *Handler) subscriptionOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response.WriteJSON(w, response.OKEmpty())
+}
+
+type subscriptionBatchRequest struct {
+	IDs    []int64  `json:"ids"`
+	Action string   `json:"action"`
+	Days   int      `json:"days,omitempty"`
+	Group  string   `json:"group,omitempty"`
+	Tags   []string `json:"tags,omitempty"`
+}
+
+// subscriptionBatch applies one operation across multiple subscriptions and
+// pushes kernel updates once when active state changes.
+func (h *Handler) subscriptionBatch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		response.WriteJSON(w, response.ErrDefault("请求失败"))
+		return
+	}
+	var req subscriptionBatchRequest
+	if err := decodeJSON(r.Body, &req); err != nil {
+		response.WriteJSON(w, response.ErrDefault("请求参数错误"))
+		return
+	}
+	ids := make([]int64, 0, len(req.IDs))
+	seen := make(map[int64]bool, len(req.IDs))
+	for _, id := range req.IDs {
+		if id > 0 && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		response.WriteJSON(w, response.ErrDefault("请先选择订阅"))
+		return
+	}
+
+	var normTags []string
+	var normGroup string
+	var err error
+	switch req.Action {
+	case "enable", "disable", "unsuspend", "reset-traffic", "pin", "unpin":
+	case "extend-days":
+		if req.Days <= 0 || req.Days > 3650 {
+			response.WriteJSON(w, response.ErrDefault("续期天数需在 1–3650 之间"))
+			return
+		}
+	case "set-group":
+		normGroup, err = normalizeSubscriptionGroup(req.Group)
+		if err != nil {
+			response.WriteJSON(w, response.ErrDefault(err.Error()))
+			return
+		}
+	case "set-tags", "add-tag", "remove-tag":
+		normTags, err = normalizeSubscriptionTags(req.Tags)
+		if err != nil {
+			response.WriteJSON(w, response.ErrDefault(err.Error()))
+			return
+		}
+		if (req.Action == "add-tag" || req.Action == "remove-tag") && len(normTags) == 0 {
+			response.WriteJSON(w, response.ErrDefault("请填写标签"))
+			return
+		}
+	default:
+		response.WriteJSON(w, response.ErrDefault("不支持的批量操作"))
+		return
+	}
+
+	c, err := h.loadSubContext()
+	if err != nil {
+		response.WriteJSON(w, response.Err(-2, err.Error()))
+		return
+	}
+
+	now := time.Now()
+	nowMs := now.UnixMilli()
+	var push []int64
+	updated := 0
+	needsPush := false
+
+	for _, id := range ids {
+		s, err := h.repo.GetSubscription(id)
+		if err != nil || s == nil {
+			continue
+		}
+		switch req.Action {
+		case "enable":
+			s.Enabled = 1
+			s.IPSuspendedUntil = 0
+			h.onlineIPStore().clearBreach(s.ID)
+			s.AppliedActive = boolToInt(isShare(s) && subActive(s, now))
+			needsPush = true
+		case "disable":
+			s.Enabled = 0
+			s.IPSuspendedUntil = 0
+			h.onlineIPStore().clearBreach(s.ID)
+			s.AppliedActive = 0
+			needsPush = true
+		case "unsuspend":
+			s.IPSuspendedUntil = 0
+			h.onlineIPStore().clearBreach(s.ID)
+			s.AppliedActive = boolToInt(isShare(s) && subActive(s, now))
+			needsPush = true
+		case "extend-days":
+			if s.ExpireTime > nowMs {
+				s.ExpireTime += int64(req.Days) * 86400 * 1000
+			} else {
+				endOfDay := time.Date(now.Year(), now.Month(), now.Day(), 23, 59, 59, 0, now.Location())
+				s.ExpireTime = endOfDay.AddDate(0, 0, req.Days).UnixMilli()
+			}
+			s.AppliedActive = boolToInt(isShare(s) && subActive(s, now))
+			needsPush = true
+		case "reset-traffic":
+			if err := h.repo.ResetSubscriptionTraffic(id, nowMs); err != nil {
+				response.WriteJSON(w, response.Err(-2, err.Error()))
+				return
+			}
+			updated++
+			needsPush = true
+			if isShare(s) {
+				push = append(push, c.inboundIDs(s)...)
+			}
+			continue
+		case "pin":
+			s.Pinned = 1
+		case "unpin":
+			s.Pinned = 0
+		case "set-group":
+			s.GroupName = normGroup
+		case "set-tags":
+			s.Tags = formatSubscriptionTags(normTags)
+		case "add-tag":
+			merged, err := normalizeSubscriptionTags(append(parseSubscriptionTags(s.Tags), normTags...))
+			if err != nil {
+				response.WriteJSON(w, response.ErrDefault(err.Error()))
+				return
+			}
+			s.Tags = formatSubscriptionTags(merged)
+		case "remove-tag":
+			drop := make(map[string]bool, len(normTags))
+			for _, tg := range normTags {
+				drop[tg] = true
+			}
+			kept := []string{}
+			for _, tg := range parseSubscriptionTags(s.Tags) {
+				if !drop[tg] {
+					kept = append(kept, tg)
+				}
+			}
+			s.Tags = formatSubscriptionTags(kept)
+		}
+		s.UpdatedTime = nowMs
+		if err := h.repo.SaveSubscription(s); err != nil {
+			response.WriteJSON(w, response.Err(-2, err.Error()))
+			return
+		}
+		updated++
+		if needsPush && isShare(s) {
+			push = append(push, c.inboundIDs(s)...)
+		}
+	}
+
+	if req.Action == "reset-traffic" {
+		h.syncSubscriptions(now)
+	}
+	if needsPush && len(push) > 0 {
+		h.respondAfterSubPush(w, push, map[string]interface{}{"updated": updated})
+		return
+	}
+	response.WriteJSON(w, response.OK(map[string]interface{}{"updated": updated}))
 }

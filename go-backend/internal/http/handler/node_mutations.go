@@ -165,7 +165,9 @@ func (h *Handler) nodeUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	usesNftablesRuntime := forwardMode == "nftables" || defaultNodeForwardMode(currentForwardMode) == "nftables"
-	if currentStatus == 1 && !usesNftablesRuntime && (newHTTP != currentHTTP || newTLS != currentTLS || newSocks != currentSocks) {
+	existingNode, _ := h.repo.GetNodeByID(id)
+	isRemoteNode := existingNode != nil && existingNode.IsRemote == 1
+	if !isRemoteNode && currentStatus == 1 && !usesNftablesRuntime && (newHTTP != currentHTTP || newTLS != currentTLS || newSocks != currentSocks) {
 		if err := h.applyNodeProtocolChange(id, newHTTP, newTLS, newSocks); err != nil {
 			response.WriteJSON(w, response.ErrDefault(err.Error()))
 			return
@@ -416,8 +418,6 @@ func (h *Handler) nodeInstall(w http.ResponseWriter, r *http.Request) {
 
 	var cmd string
 	if enabled {
-		// PROXY_ENABLED=auto：安装脚本会并行探测「直连 + 该代理」并选最快的线路，
-		// 外网机器上用代理反而慢时自动回退直连。
 		cmd = fmt.Sprintf("curl -L %s/https://github.com/%s/releases/download/%s/install.sh -o ./install.sh && chmod +x ./install.sh && PROXY_ENABLED=auto PROXY_URL=%s VERSION=%s ./install.sh -a %s -s %s",
 			proxyURL, githubRepo, version, proxyURL, version, address, secret)
 	} else {

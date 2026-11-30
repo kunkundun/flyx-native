@@ -79,8 +79,13 @@ export function Input({
     >
       <div
         className={cn(
-          "relative flex items-center rounded-md",
-          variant === "bordered" ? "border border-input" : "",
+          "relative flex items-center rounded-md transition-[border-color,box-shadow] duration-150",
+          variant === "bordered"
+            ? "border border-input focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/25"
+            : "",
+          isInvalid && variant === "bordered"
+            ? "border-danger focus-within:border-danger focus-within:ring-danger/20"
+            : "",
           classNames?.inputWrapper,
         )}
       >
@@ -91,7 +96,11 @@ export function Input({
           aria-invalid={isInvalid}
           className={cn(
             inputSizeClass(size),
-            variant === "bordered" ? "border-0 shadow-none" : "",
+            variant === "bordered"
+              ? "border-0 shadow-none focus-visible:ring-0 focus-visible:ring-offset-0"
+              : isInvalid
+                ? "border-danger focus-visible:border-danger focus-visible:ring-danger/20"
+                : "",
             startContent ? "pl-2" : "",
             endContent ? "pr-2" : "",
             classNames?.input,
@@ -144,6 +153,9 @@ export function Textarea({
         aria-invalid={isInvalid}
         className={cn(
           variant === "bordered" ? "border border-input" : "",
+          isInvalid
+            ? "border-danger focus-visible:border-danger focus-visible:ring-danger/20"
+            : "",
           size === "sm" ? "text-xs" : "",
           size === "lg" ? "text-base" : "",
           maxRows ? "max-h-[40vh]" : "",

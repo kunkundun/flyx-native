@@ -29,8 +29,12 @@ func renderSingbox(inbounds []Inbound, opts RenderOptions) (string, error) {
 	if inboundList == nil {
 		inboundList = []interface{}{}
 	}
+	logLevel := "warn"
+	if opts.TrackOnlineIPs {
+		logLevel = "info"
+	}
 	cfg := obj{
-		"log":       obj{"level": "warn"},
+		"log":       obj{"level": logLevel},
 		"inbounds":  inboundList,
 		"outbounds": []interface{}{obj{"type": "direct", "tag": "direct"}},
 	}
@@ -178,6 +182,9 @@ func singboxInbounds(in Inbound, acme *acmeProviders) ([]interface{}, error) {
 		item["type"] = "hysteria2"
 		item["users"] = []interface{}{obj{"password": s.Password}}
 		item["ignore_client_bandwidth"] = true
+		if s.ObfsPassword != "" {
+			item["obfs"] = obj{"type": "salamander", "password": s.ObfsPassword}
+		}
 		if s.Masquerade != "" {
 			item["masquerade"] = s.Masquerade
 		}

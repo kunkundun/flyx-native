@@ -16,6 +16,7 @@ import type {
   ForwardMutationPayload,
   UpdatePasswordPayload,
   BackupImportPayload,
+  BackupImportResult,
   NodeMetricApiItem,
   TunnelMetricApiItem,
   ServiceMonitorApiItem,
@@ -32,6 +33,8 @@ import type {
   KernelCapabilitiesApiData,
   KernelApiItem,
   KernelStateApiData,
+  NodePortMuxApiData,
+  NodePortMuxSavePayload,
   InboundApiItem,
   InboundProbe,
   LatencyTrend,
@@ -118,9 +121,12 @@ export interface GithubInfo {
 
 /** Which ways in the login page offers; no login needed. */
 export const getLoginMethods = () =>
-  Network.post<{ password: boolean; github: boolean; passkey: boolean }>(
-    "/user/login/methods",
-  );
+  Network.post<{
+    password: boolean;
+    userPassword?: boolean;
+    github: boolean;
+    passkey: boolean;
+  }>("/user/login/methods");
 export const getGithubStatus = () =>
   Network.post<{ enabled: boolean }>("/user/github/status");
 export const beginGithubLogin = (redirectUri: string) =>
@@ -146,6 +152,13 @@ export const getNodeList = () => Network.post<NodeApiItem[]>("/node/list");
 /** Each node's traffic in its current period (from its reset day, panel time zone), corrected: id → [in, out]. */
 export const getNodeMonthTraffic = () =>
   Network.post<Record<string, [number, number]>>("/node/traffic/month", {
+    tzOffset: -new Date().getTimezoneOffset(),
+  });
+/** Historical traffic (hour/day/month) for one server (nodeId > 0) or all servers (nodeId = 0). */
+export const getNodeTrafficHistory = (nodeId: number, range: SubTrafficRange) =>
+  Network.post<SubTraffic>("/node/traffic/history", {
+    nodeId,
+    range,
     tzOffset: -new Date().getTimezoneOffset(),
   });
 export const getDashboardNodeExpiryList = () =>
@@ -386,21 +399,21 @@ export const userTunnel = () =>
 
 // 转发CRUD操作 - 全部使用POST请求
 export const createForward = (data: ForwardMutationPayload) =>
-  Network.post("/forward/create", data);
+  Network.post("/forward/create", data, { timeout: 300 * 1000 });
 export const getForwardList = () =>
   Network.post<ForwardApiItem[]>("/forward/list");
 export const updateForward = (data: ForwardMutationPayload) =>
-  Network.post("/forward/update", data);
+  Network.post("/forward/update", data, { timeout: 120 * 1000 });
 export const deleteForward = (id: number) =>
-  Network.post("/forward/delete", { id });
+  Network.post("/forward/delete", { id }, { timeout: 120 * 1000 });
 export const forceDeleteForward = (id: number) =>
-  Network.post("/forward/force-delete", { id });
+  Network.post("/forward/force-delete", { id }, { timeout: 120 * 1000 });
 
 // 转发服务控制操作 - 通过Java后端接口
 export const pauseForwardService = (forwardId: number) =>
-  Network.post("/forward/pause", { id: forwardId });
+  Network.post("/forward/pause", { id: forwardId }, { timeout: 120 * 1000 });
 export const resumeForwardService = (forwardId: number) =>
-  Network.post("/forward/resume", { id: forwardId });
+  Network.post("/forward/resume", { id: forwardId }, { timeout: 120 * 1000 });
 export const resetForwardFlow = (forwardId: number) =>
   Network.post("/forward/reset-flow", { id: forwardId });
 
@@ -421,9 +434,85 @@ export const updateForwardOrder = (data: {
 export const updatePassword = (data: UpdatePasswordPayload) =>
   Network.post("/user/updatePassword", data);
 
-// 重置流量接口
-export const resetUserFlow = (data: { id: number; type: number }) =>
+export interface UserApiItem {
+  id: number;
+  user: string;
+  roleId: number;
+  status: number;
+  expTime: number;
+  flow: number;
+  flowMiB: number;
+  flowLimitBytes: number;
+  inFlow: number;
+  outFlow: number;
+  flowResetTime: number;
+  num: number;
+  forwardCount: number;
+  tunnelIds: number[];
+  subscriptionIds: number[];
+  createdTime: number;
+  overQuota: boolean;
+  expired: boolean;
+}
+
+export interface UserMutationPayload {
+  id?: number;
+  user: string;
+  pwd?: string;
+  status?: number;
+  expTime: number;
+  flow: number;
+  flowMiB: number;
+  flowResetTime: number;
+  num: number;
+  tunnelIds?: number[];
+  subscriptionIds?: number[];
+}
+
+export interface UserPackageApiData {
+  userInfo: {
+    id: number;
+    name: string;
+    roleId: number;
+    status: number;
+    expTime: number;
+    flow: number;
+    flowMiB: number;
+    flowLimitBytes: number;
+    inFlow: number;
+    outFlow: number;
+    flowResetTime: number;
+    num: number;
+    forwardCount: number;
+    overQuota: boolean;
+    expired: boolean;
+  };
+  tunnels: UserTunnelApiItem[];
+}
+
+export const getUserList = () => Network.post<UserApiItem[]>("/user/list");
+export const createUser = (data: UserMutationPayload) =>
+  Network.post<{ id: number }>("/user/create", data);
+export const updateUser = (data: UserMutationPayload) =>
+  Network.post("/user/update", data);
+export const deleteUser = (id: number) => Network.post("/user/delete", { id });
+export const resetUserFlow = (data: { id: number; type?: number }) =>
   Network.post("/user/reset", data);
+export const getUserPackage = () =>
+  Network.post<UserPackageApiData>("/user/package");
+export const getUserSubscriptions = () =>
+  Network.post<UserSubscription[]>("/user/subscriptions");
+export const resetUserSubscription = (id: number) =>
+  Network.post<UserSubscription>("/user/subscription/reset", { id });
+export const getUserSubscriptionTraffic = (
+  id: number,
+  range: SubTrafficRange,
+) =>
+  Network.post<SubTraffic>("/user/subscription/traffic", {
+    id,
+    range,
+    tzOffsetMinutes: new Date().getTimezoneOffset(),
+  });
 
 // 网站配置相关接口
 export const getConfigs = () =>
@@ -608,7 +697,7 @@ export const exportBackup = async (types: string[] = []) => {
 };
 
 export const importBackup = (data: BackupImportPayload) =>
-  Network.post("/backup/import", data);
+  Network.post<BackupImportResult>("/backup/import", data);
 
 export interface AnnouncementData {
   content: string;
@@ -733,7 +822,7 @@ export const installKernel = (data: {
   nodeId: number;
   kernelType: string;
   version: string;
-}) => Network.post("/kernel/install", data);
+}) => Network.post("/kernel/install", data, { timeout: 300 * 1000 });
 export const controlKernel = (
   id: number,
   action: "start" | "stop" | "restart" | "remove",
@@ -741,14 +830,24 @@ export const controlKernel = (
 ) => Network.post("/kernel/control", { id, action, force });
 export const getKernelLogs = (id: number) =>
   Network.post<KernelStateApiData>("/kernel/logs", { id });
+export const getNodePortMux = (nodeId: number) =>
+  Network.post<NodePortMuxApiData>("/node/port-mux/get", { nodeId });
+export const getNodePortMuxList = () =>
+  Network.post<NodePortMuxApiData[]>("/node/port-mux/list");
+export const saveNodePortMux = (data: NodePortMuxSavePayload) =>
+  Network.post<NodePortMuxApiData>("/node/port-mux/save", data);
 export const getInboundList = () =>
   Network.post<InboundApiItem[]>("/inbound/list");
 export const createInbound = (data: InboundMutationPayload) =>
-  Network.post<{ id: number }>("/inbound/create", data);
+  Network.post<{ id: number }>("/inbound/create", data, {
+    timeout: 120 * 1000,
+  });
 export const updateInbound = (data: InboundMutationPayload) =>
-  Network.post<{ id: number }>("/inbound/update", data);
+  Network.post<{ id: number }>("/inbound/update", data, {
+    timeout: 120 * 1000,
+  });
 export const deleteInbound = (id: number) =>
-  Network.post("/inbound/delete", { id });
+  Network.post("/inbound/delete", { id }, { timeout: 120 * 1000 });
 export const batchDeleteInbounds = (ids: number[]) =>
   Network.post<BatchOperationResult>("/inbound/batch-delete", { ids });
 export const batchToggleInbounds = (ids: number[], enabled: boolean) =>
@@ -933,6 +1032,7 @@ export interface SubRuleGroup {
   key: string;
   name: string;
 }
+export type SubscriptionIPAction = "alert" | "suspend" | "disable";
 export interface SubscriptionItem {
   id: number;
   name: string;
@@ -947,6 +1047,9 @@ export interface SubscriptionItem {
   enabled: boolean;
   active: boolean;
   remark: string;
+  pinned?: boolean;
+  group?: string;
+  tags?: string[];
   nodeCount: number;
   uploadBytes: number;
   downloadBytes: number;
@@ -957,6 +1060,16 @@ export interface SubscriptionItem {
   overQuota: boolean;
   /** When the used traffic started counting: creation or the last reset (ms). */
   trafficSince: number;
+  /** Max concurrent online IPs across nodes; 0 = unlimited. */
+  maxOnlineIps?: number;
+  ipAction?: SubscriptionIPAction;
+  ipSuspendMinutes?: number;
+  /** Unix ms when temporary IP-overlimit suspension ends; 0 = not suspended. */
+  ipSuspendedUntil?: number;
+  /** Max distinct client IPs pulling the subscription link in 24h; 0 = unlimited. */
+  maxPullIps?: number;
+  onlineIpCount?: number;
+  pullIpCount24h?: number;
   /** Panel user it is assigned to; 0 = none. */
   userId: number;
   userName?: string;
@@ -970,9 +1083,28 @@ export interface SubscriptionDraft {
   expireTime: number;
   enabled?: boolean;
   remark: string;
+  pinned?: boolean;
+  group?: string;
+  tags?: string[];
   trafficLimit: number;
   resetDay: number;
+  maxOnlineIps?: number;
+  ipAction?: SubscriptionIPAction;
+  ipSuspendMinutes?: number;
+  maxPullIps?: number;
 }
+export type SubscriptionBatchAction =
+  | "enable"
+  | "disable"
+  | "unsuspend"
+  | "reset-traffic"
+  | "extend-days"
+  | "set-group"
+  | "set-tags"
+  | "add-tag"
+  | "remove-tag"
+  | "pin"
+  | "unpin";
 export interface SubPreviewItem {
   orderKey?: string;
   name: string;
@@ -998,6 +1130,13 @@ export const deleteSubscription = (id: number) =>
   Network.post("/subscription/delete", { id });
 export const orderSubscriptions = (ids: number[]) =>
   Network.post("/subscription/order", { ids });
+export const batchSubscriptions = (data: {
+  ids: number[];
+  action: SubscriptionBatchAction;
+  days?: number;
+  group?: string;
+  tags?: string[];
+}) => Network.post<{ updated: number }>("/subscription/batch", data);
 export const resetSubscription = (id: number) =>
   Network.post<SubscriptionItem>("/subscription/reset", { id });
 /** A subscription as the user it is assigned to sees it. */
@@ -1005,7 +1144,8 @@ export interface UserSubscription {
   id: number;
   name: string;
   path: string;
-  status: "ok" | "disabled" | "expired" | "over_quota";
+  status: "ok" | "disabled" | "expired" | "over_quota" | "ip_suspended";
+  ipSuspendedUntil?: number;
   expireTime: number;
   nodeCount: number;
   uploadBytes: number;
@@ -1044,6 +1184,35 @@ const trafficQuery = (id: number, range: SubTrafficRange) => ({
 
 export const getSubscriptionTraffic = (id: number, range: SubTrafficRange) =>
   Network.post<SubTraffic>("/subscription/traffic", trafficQuery(id, range));
+
+export interface SubscriptionOnlineIP {
+  ip: string;
+  country?: string;
+  nodeIds: number[];
+  nodeNames: string[];
+  lastSeen: number;
+}
+export interface SubscriptionPullLog {
+  id: number;
+  ip: string;
+  country?: string;
+  userAgent: string;
+  format: string;
+  blocked: boolean;
+  createdTime: number;
+}
+export interface SubscriptionIPActivity {
+  onlineIps: SubscriptionOnlineIP[];
+  pullLogs: SubscriptionPullLog[];
+  pullIpCount24h: number;
+  maxOnlineIps: number;
+  ipAction: SubscriptionIPAction;
+  ipSuspendMinutes: number;
+  ipSuspendedUntil: number;
+  maxPullIps: number;
+}
+export const getSubscriptionIPActivity = (id: number) =>
+  Network.post<SubscriptionIPActivity>("/subscription/ip-activity", { id });
 /** What a source's nodes are for in a chain: plain nodes, relays (前置) or landing nodes. */
 export type RemoteSourceRole = "" | "relay" | "landing";
 export interface RemoteSourceItem {
@@ -1138,7 +1307,12 @@ export type NodeGroupOptions = Pick<
   | "dedupe"
   | "sort"
   | "script"
->;
+> & {
+  /** Pick direct endpoints and relay lines separately instead of bundling both. */
+  explicitLines?: boolean;
+  directIds?: number[];
+  relayIds?: number[];
+};
 /** A reusable node list: picked inbounds and remote sources, processed. */
 export interface NodeGroupItem {
   id: number;
@@ -1278,15 +1452,18 @@ export const createInboundRelay = (data: {
   inPort?: number;
   name?: string;
   shareHost?: string;
-}) => Network.post<{ id: number }>("/inbound/relay/create", data);
-/** Renames a relay and changes its share host; the forward is untouched. */
+}) =>
+  Network.post<{ id: number }>("/inbound/relay/create", data, {
+    timeout: 300 * 1000,
+  });
+/** Renames a relay (and its managed forward rule) and changes its share host. */
 export const updateInboundRelay = (data: {
   id: number;
   name: string;
   shareHost: string;
 }) => Network.post("/inbound/relay/update", data);
 export const deleteInboundRelay = (id: number, force = false) =>
-  Network.post("/inbound/relay/delete", { id, force });
+  Network.post("/inbound/relay/delete", { id, force }, { timeout: 120 * 1000 });
 
 // ---- public status page (no login) ----
 export interface PublicStatusAvailability {

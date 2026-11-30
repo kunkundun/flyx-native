@@ -42,6 +42,7 @@ type Handler struct {
 
 	quotaControlMu    sync.Mutex
 	quotaPauseAcks    map[int64]time.Time
+	forwardPortMu     sync.Mutex
 	nftablesControlMu sync.Mutex
 	peerResourceMu    sync.Mutex
 	captchaMu         sync.Mutex
@@ -86,6 +87,7 @@ type Handler struct {
 	// regionNudge asks the region loop to look at the nodes again now.
 	regionNudge       chan struct{}
 	statusThemeChoice statusThemeChoiceCache
+	subOnlineIPs      *subOnlineIPStore
 	panelReloadMu     sync.Mutex
 	panelReloadHook   func()
 }
@@ -158,6 +160,7 @@ func New(repo *repo.Repository, jwtSecret string) *Handler {
 		statusHistory:            &statusHistoryCache{},
 		statusThemes:             &statustheme.Store{},
 		regionNudge:              make(chan struct{}, 1),
+		subOnlineIPs:             newSubOnlineIPStore(),
 	}
 	h.healthCheck = health.NewChecker(repo, h.wsServer)
 	h.qualityProber = newTunnelQualityProber(h)
@@ -278,6 +281,15 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/captcha/check", h.checkCaptcha)
 	mux.HandleFunc("/api/v1/captcha/verify", h.captchaVerify)
 	mux.HandleFunc("/api/v1/user/updatePassword", h.updatePassword)
+	mux.HandleFunc("/api/v1/user/list", h.userList)
+	mux.HandleFunc("/api/v1/user/create", h.userCreate)
+	mux.HandleFunc("/api/v1/user/update", h.userUpdate)
+	mux.HandleFunc("/api/v1/user/delete", h.userDelete)
+	mux.HandleFunc("/api/v1/user/reset", h.userResetFlow)
+	mux.HandleFunc("/api/v1/user/package", h.userPackage)
+	mux.HandleFunc("/api/v1/user/subscriptions", h.userSubscriptions)
+	mux.HandleFunc("/api/v1/user/subscription/reset", h.userSubscriptionReset)
+	mux.HandleFunc("/api/v1/user/subscription/traffic", h.userSubscriptionTraffic)
 	mux.HandleFunc("/api/v1/node/list", h.nodeList)
 	mux.HandleFunc("/api/v1/node/create", h.nodeCreate)
 	mux.HandleFunc("/api/v1/node/update", h.nodeUpdate)
@@ -295,6 +307,9 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/node/nftables/test", h.nodeNftablesTest)
 	mux.HandleFunc("/api/v1/node/nftables/reconcile", h.nodeNftablesReconcile)
 	mux.HandleFunc("/api/v1/node/nftables/clear", h.nodeNftablesClear)
+	mux.HandleFunc("/api/v1/node/port-mux/get", h.nodePortMuxGet)
+	mux.HandleFunc("/api/v1/node/port-mux/list", h.nodePortMuxList)
+	mux.HandleFunc("/api/v1/node/port-mux/save", h.nodePortMuxSave)
 	mux.HandleFunc("/api/v1/kernel/capabilities", h.kernelCapabilities)
 	mux.HandleFunc("/api/v1/kernel/list", h.kernelList)
 	mux.HandleFunc("/api/v1/kernel/install", h.kernelInstall)
@@ -318,9 +333,11 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/subscription/save", h.subscriptionSave)
 	mux.HandleFunc("/api/v1/subscription/delete", h.subscriptionDelete)
 	mux.HandleFunc("/api/v1/subscription/order", h.subscriptionOrder)
+	mux.HandleFunc("/api/v1/subscription/batch", h.subscriptionBatch)
 	mux.HandleFunc("/api/v1/subscription/reset", h.subscriptionReset)
 	mux.HandleFunc("/api/v1/subscription/reset-traffic", h.subscriptionResetTraffic)
 	mux.HandleFunc("/api/v1/subscription/traffic", h.subscriptionTraffic)
+	mux.HandleFunc("/api/v1/subscription/ip-activity", h.subscriptionIPActivity)
 	mux.HandleFunc("/api/v1/subscription/source/list", h.remoteSourceList)
 	mux.HandleFunc("/api/v1/subscription/source/save", h.remoteSourceSave)
 	mux.HandleFunc("/api/v1/subscription/source/refresh", h.remoteSourceRefresh)
@@ -405,6 +422,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/federation/node/import", h.nodeImport)
 
 	mux.HandleFunc("/api/v1/node/traffic/month", h.nodeTrafficMonth)
+	mux.HandleFunc("/api/v1/node/traffic/history", h.nodeTrafficHistory)
 	mux.HandleFunc("/api/v1/node/billing", h.nodeBilling)
 	mux.HandleFunc("/api/v1/monitor/nodes/", h.monitorNodeMetricsHandler)
 	mux.HandleFunc("/api/v1/monitor/nodes", h.monitorNodeListHandler)
@@ -492,12 +510,7 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("账号被停用"))
 		return
 	}
-	// Checked after the password so it doesn't reveal which names exist.
-	if user.RoleID != 0 {
-		response.WriteJSON(w, response.ErrDefault("只有管理员可以登录"))
-		return
-	}
-	if h.adminPasswordLoginDisabled() {
+	if user.RoleID == 0 && h.adminPasswordLoginDisabled() {
 		response.WriteJSON(w, response.ErrDefault("已禁止密码登录，请使用 GitHub 或通行证密钥登录"))
 		return
 	}
@@ -778,7 +791,18 @@ func (h *Handler) userTunnelVisibleList(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	items, err := h.repo.ListEnabledTunnelSummaries()
+	userID, roleID, err := userRoleFromRequest(r)
+	if err != nil {
+		response.WriteJSON(w, response.Err(401, "无效的token或token已过期"))
+		return
+	}
+
+	var items []map[string]interface{}
+	if roleID == 0 {
+		items, err = h.repo.ListEnabledTunnelSummaries()
+	} else {
+		items, err = h.repo.ListEnabledTunnelSummariesForUser(userID)
+	}
 	if err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return

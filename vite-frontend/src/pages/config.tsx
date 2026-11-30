@@ -44,8 +44,10 @@ import {
 } from "@/api";
 import { currentPanelUrl } from "@/utils/base";
 import { AnimatedPage } from "@/components/animated-page";
-import { PageHeader, PageTabs } from "@/components/page-kit";
+import { PageHeader } from "@/components/page-kit";
+import { LanguageToggle } from "@/components/language-toggle";
 import { ThemeSettings } from "@/components/theme-settings";
+import { useI18n } from "@/i18n";
 import { useH5Mode } from "@/hooks/useH5Mode";
 import {
   consumeInAppBack,
@@ -65,13 +67,15 @@ import {
 } from "@/pages/config/latency-card";
 import {
   type ConfigSearchHit,
+  ConfigCard,
+  ConfigCardGrid,
   ConfigIndex,
   ConfigLayoutContext,
   ConfigSearchBox,
   ConfigSearchResults,
   ConfigSection,
+  ConfigTopNav,
   Field,
-  SubHeading,
 } from "@/pages/config/section";
 import { GistBackup } from "@/pages/config/gist-backup";
 import { isAdmin } from "@/utils/auth";
@@ -335,15 +339,15 @@ const CONFIG_ITEMS: ConfigItem[] = [
     dependsOn: "panel_tls_enable",
     dependsValue: "true",
   },
-];
+]
 
 const BACKUP_TYPE_OPTIONS = [
-  { value: "users", label: "管理员账号" },
-  { value: "nodes", label: "服务器" },
-  { value: "tunnels", label: "隧道" },
-  { value: "forwards", label: "规则" },
-  { value: "configs", label: "系统配置" },
-  { value: "inbounds", label: "内核与入站" },
+  { value: "users", label: "管理员账号", importedKey: "usersImported" },
+  { value: "nodes", label: "服务器", importedKey: "nodesImported" },
+  { value: "tunnels", label: "隧道", importedKey: "tunnelsImported" },
+  { value: "forwards", label: "规则", importedKey: "forwardsImported" },
+  { value: "configs", label: "系统配置", importedKey: "configsImported" },
+  { value: "inbounds", label: "内核与入站", importedKey: "inboundsImported" },
 ] as const;
 
 const BACKUP_TYPE_VALUES = BACKUP_TYPE_OPTIONS.map((option) => option.value);
@@ -370,13 +374,6 @@ const getInitialConfigs = (): Record<string, string> => {
     "app_bg_image",
     "app_bg_image_light",
     "app_bg_image_dark",
-    "panel_port",
-    "panel_agent_port",
-    "panel_path",
-    "panel_hide_root",
-    "panel_tls_enable",
-    "panel_cert_file",
-    "panel_key_file",
     "github_proxy_enabled",
     "github_proxy_url",
     "fetch_allow_local",
@@ -531,6 +528,7 @@ function panelMirrorURL(ip: string): string {
 }
 
 export default function ConfigPage() {
+  const { t: tr } = useI18n();
   const navigate = useNavigate();
   const location = useLocation();
   const isH5 = useH5Mode();
@@ -978,7 +976,6 @@ export default function ConfigPage() {
         setRiskyMessages(risky);
         setSaving(false);
         riskyConfirm.onOpen();
-
         return;
       }
       skipRiskyConfirmRef.current = false;
@@ -1557,7 +1554,7 @@ export default function ConfigPage() {
         key={item.key}
         help={item.description}
         inline={item.type === "switch"}
-        label={item.label}
+        label={tr(item.label)}
       >
         {renderConfigItem(item)}
         {item.key === "github_proxy_url" && renderGithubProxyPresets()}
@@ -1659,7 +1656,30 @@ export default function ConfigPage() {
       });
 
       if (response.code === 0) {
-        toast.success(`导入成功: ${JSON.stringify(response.data)}`);
+        const summary = BACKUP_TYPE_OPTIONS.filter((option) =>
+          importTypes.includes(option.value),
+        )
+          .flatMap((option) => {
+            const count = response.data?.[option.importedKey];
+
+            if (
+              typeof count !== "number" ||
+              !Number.isInteger(count) ||
+              count < 0
+            )
+              return [];
+
+            const label = tr(
+              option.value === "inbounds" ? "入站" : option.label,
+            );
+
+            return [tr("{label} {count}", { label, count })];
+          })
+          .join(tr("、"));
+
+        toast.success(
+          summary ? tr("导入成功：{summary}", { summary }) : tr("导入成功"),
+        );
         setImportTypes([]);
         setImportFileName("");
       } else {
@@ -1699,9 +1719,7 @@ export default function ConfigPage() {
     return (
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-sm font-medium text-default-700 dark:text-default-300">
-            {label}
-          </span>
+          <span className="text-sm font-medium text-default-700">{label}</span>
           <div className="flex items-center gap-2">
             <Button
               size="sm"
@@ -1710,10 +1728,10 @@ export default function ConfigPage() {
                 setTypes(allSelected ? [] : [...BACKUP_TYPE_VALUES])
               }
             >
-              {allSelected ? "取消全选" : "全选"}
+              {allSelected ? tr("取消全选") : tr("全选")}
             </Button>
             <Button size="sm" variant="light" onPress={() => setTypes([])}>
-              清空
+              {tr("清空")}
             </Button>
           </div>
         </div>
@@ -1750,7 +1768,7 @@ export default function ConfigPage() {
                         : "text-default-700 dark:text-default-500"
                     }`}
                   >
-                    {option.label}
+                    {tr(option.label)}
                   </span>
                 </div>
               </button>
@@ -1764,7 +1782,7 @@ export default function ConfigPage() {
   if (loading) {
     return (
       <div className="flex items-center justify-center min-h-[400px]">
-        <Spinner label="加载配置中..." size="lg" />
+        <Spinner label={tr("加载配置中...")} size="lg" />
       </div>
     );
   }
@@ -1782,7 +1800,7 @@ export default function ConfigPage() {
     changed: sectionChanged(key),
   });
 
-  const onOff = (key: string, on = "开", off = "关") =>
+  const onOff = (key: string, on = tr("开"), off = tr("关")) =>
     configs[key] === "true" ? on : off;
 
   const tunnelQualitySummary =
@@ -1795,39 +1813,39 @@ export default function ConfigPage() {
 
   const systemSummary = [
     systemUpgradeInfo?.currentVersion
-      ? `当前 ${systemUpgradeInfo.currentVersion}`
+      ? `v${systemUpgradeInfo.currentVersion}`
       : systemUpgradeLoading
-        ? "加载版本中"
-        : "未获取到版本",
+        ? tr("正在加载升级状态...")
+        : "",
     systemUpgradeInfo?.hasUpdate && systemUpgradeInfo.latestVersion
-      ? `可升级到 ${systemUpgradeInfo.latestVersion}`
+      ? tr("可升级 {version}", { version: systemUpgradeInfo.latestVersion })
       : "",
-    `数据库 ${storageSummary}`,
+    `${tr("数据库占用")} ${storageSummary}`,
   ]
     .filter(Boolean)
     .join(" · ");
 
   const summaries: Record<SectionKey, React.ReactNode> = {
-    basic: `${configs.app_name || "未设置名称"} · ${
-      configs.ip || "未填后端地址"
+    basic: `${configs.app_name || tr("未设置")} · ${
+      configs.ip || tr("未设置")
     }`,
-    appearance: `${describeBackground(configs.app_bg_image)} · 规则精简模式${onOff(
+    appearance: `${tr(describeBackground(configs.app_bg_image))} · ${tr("规则页面精简模式")} ${onOff(
       "forward_compact_mode",
     )}`,
-    security: `登录验证码${onOff("captcha_enabled")} · GitHub 登录${onOff(
+    security: `${tr("启用验证码")} ${onOff("captcha_enabled")} · ${tr("GitHub 登录")} ${onOff(
       "github_login_enabled",
-    )} · 拉取内网订阅${onOff("fetch_allow_local", "允许", "禁止")}`,
-    network: `${tunnelQualitySummary} · 监控保留 ${
+    )} · ${tr("拉取订阅可访问内网地址")} ${onOff("fetch_allow_local", tr("允许"), tr("禁止"))}`,
+    network: `${tunnelQualitySummary} · ${tr("监控数据保留天数")} ${
       configs.monitor_retention_days || 7
-    } 天 · GitHub 加速${onOff("github_proxy_enabled")}`,
+    } · ${tr("开启 GitHub 加速")} ${onOff("github_proxy_enabled")}`,
     latency: latencySummary(configs),
     notify: notifySummary(configs),
     statuspage: statusPageSummary(configs),
     backup: importing
-      ? "正在导入..."
+      ? tr("导入中...")
       : exporting
-        ? "正在导出..."
-        : "导出或导入 JSON 备份",
+        ? tr("导出中...")
+        : tr("导出或导入 JSON 备份"),
     system: systemSummary,
   };
 
@@ -1840,29 +1858,38 @@ export default function ConfigPage() {
             .flatMap((k) => {
               const item = CONFIG_ITEMS.find((i) => i.key === k);
 
-              return item ? [[key, item.label, item.description] as const] : [];
+              return item
+                ? [[key, tr(item.label), item.description] as const]
+                : [];
             })
             .map(([key, label, help]) => ({
               section: key,
-              sectionTitle: title,
+              sectionTitle: tr(title),
               icon: SECTION_ICONS[key],
               label,
               help,
             })),
         ),
+        {
+          section: "appearance",
+          sectionTitle: tr("外观"),
+          icon: SECTION_ICONS.appearance,
+          label: tr("界面语言"),
+          help: "中文 / English · Language",
+        },
         ...SEARCH_EXTRA.map(([key, label, help]) => ({
           section: key,
-          sectionTitle: SECTIONS.find(([k]) => k === key)?.[1] ?? key,
+          sectionTitle: tr(SECTIONS.find(([k]) => k === key)?.[1] ?? key),
           icon: SECTION_ICONS[key],
-          label,
+          label: tr(label),
           help,
         })),
         // A group's own name finds the group.
         ...SECTIONS.map(([key, title]) => ({
           section: key,
-          sectionTitle: "分组",
+          sectionTitle: tr("分组"),
           icon: SECTION_ICONS[key],
-          label: title,
+          label: tr(title),
           help: undefined,
         })),
       ].filter((hit) =>
@@ -1871,155 +1898,180 @@ export default function ConfigPage() {
           .includes(searchText),
       );
 
-  return (
-    <AnimatedPage
-      className={
-        isH5
-          ? // The phone layout supplies the grey page.
-            "overflow-x-clip px-4 pb-6 pt-2"
-          : "mx-auto max-w-4xl px-4 py-6 lg:px-10 lg:py-8"
-      }
-    >
-      {!(isH5 && shown) && (
-        <PageHeader
-          description="面板名称、登录安全、通知、备份与升级"
-          title="网站配置"
-        />
-      )}
+  const sectionCategory: Record<SectionKey, string> = {
+    basic: tr("常规"),
+    appearance: tr("常规"),
+    security: tr("安全与网络"),
+    network: tr("安全与网络"),
+    latency: tr("安全与网络"),
+    notify: tr("通知与展示"),
+    statuspage: tr("通知与展示"),
+    backup: tr("运维"),
+    system: tr("运维"),
+  };
 
-      <ConfigLayoutContext.Provider value={layout}>
-        {!(isH5 && shown) && (
-          <div className="mb-4 sm:max-w-sm">
-            <ConfigSearchBox value={query} onChange={setQuery} />
-          </div>
-        )}
-        {searchText && (
-          <ConfigSearchResults hits={searchHits} onPick={pickSearchHit} />
-        )}
-        {isH5 && shown === null && !searchText && (
-          <ConfigIndex
-            items={SECTIONS.map(([key, title]) => ({
-              id: key,
-              title,
-              icon: SECTION_ICONS[key],
-              summary: summaries[key],
-              changed: sectionChanged(key),
-            }))}
-            onOpen={(id) => openSection(id as SectionKey)}
-          />
-        )}
-        {!isH5 && !searchText && (
-          // Same tabs as the other pages; a dot marks unsaved edits.
-          <PageTabs
-            tabs={SECTIONS.map(([key, label]) => ({
-              key,
-              label,
-              badge: sectionChanged(key) ? (
-                <span
-                  className="inline-block h-1.5 w-1.5 rounded-full bg-warning"
-                  title="未保存"
-                />
-              ) : undefined,
-            }))}
-            value={shown ?? "basic"}
-            onChange={(key) => openSection(key, true)}
-          />
-        )}
-        <div hidden={!!searchText}>
-          <ConfigSection
-            {...sectionProps("basic")}
-            summary={summaries.basic}
-            title="基本"
-          >
+  const navItems = SECTIONS.map(([key, title]) => ({
+    id: key,
+    title: tr(title),
+    icon: SECTION_ICONS[key],
+    summary: summaries[key],
+    changed: sectionChanged(key),
+    category: sectionCategory[key],
+  }));
+
+  const changedCount = Object.keys({ ...configs, ...originalConfigs }).filter(
+    (k) => configs[k] !== originalConfigs[k],
+  ).length;
+
+  const handleDiscard = () => {
+    setConfigs({ ...originalConfigs });
+    setHasChanges(false);
+    toast(tr("已放弃未保存的修改"));
+  };
+
+  const sectionsBody = (
+    <div hidden={!!searchText}>
+      <ConfigSection
+        {...sectionProps("basic")}
+        summary={summaries.basic}
+        title={tr("基本")}
+      >
+        <ConfigCardGrid>
+          <ConfigCard title={tr("面板信息")}>
             {renderItem("app_name")}
             {renderItem("ip")}
             {renderItem("panel_domain")}
+          </ConfigCard>
+          <ConfigCard title={tr("品牌与图标")}>
             {renderItem("app_logo")}
             {renderItem("app_favicon")}
-            {renderItem("hide_footer_brand")}
-          </ConfigSection>
+            <div className="border-t border-divider/70 pt-3">
+              {renderItem("hide_footer_brand")}
+            </div>
+          </ConfigCard>
+        </ConfigCardGrid>
+      </ConfigSection>
 
-          <ConfigSection
-            {...sectionProps("appearance")}
-            summary={summaries.appearance}
-            title="外观"
+      <ConfigSection
+        {...sectionProps("appearance")}
+        summary={summaries.appearance}
+        title={tr("外观")}
+      >
+        <ConfigCardGrid>
+          <ConfigCard
+            description={tr("切换即生效，不需要保存")}
+            title={tr("语言与主题")}
           >
-            {renderItem("app_bg_image")}
-            {renderItem("forward_compact_mode")}
-            <SubHeading>主题（点选即生效，不需要保存）</SubHeading>
-            <div className="[&_[data-slot=card-content]]:p-0! [&_h2]:hidden [&>[data-slot=card]]:rounded-none! [&>[data-slot=card]]:border-0! [&>[data-slot=card]]:bg-none! [&>[data-slot=card]]:shadow-none! [&>[data-slot=card]]:backdrop-blur-none!">
+            <Field
+              inline
+              help={tr("切换面板显示语言，立即生效")}
+              label={tr("界面语言")}
+            >
+              <LanguageToggle variant="segmented" />
+            </Field>
+            <div className="border-t border-divider/70 pt-3 [&_[data-slot=card-content]]:p-0! [&_h2]:hidden [&>[data-slot=card]]:rounded-none! [&>[data-slot=card]]:border-0! [&>[data-slot=card]]:bg-none! [&>[data-slot=card]]:shadow-none! [&>[data-slot=card]]:backdrop-blur-none!">
               <ThemeSettings />
             </div>
-          </ConfigSection>
+          </ConfigCard>
+          <ConfigCard title={tr("背景与界面偏好")}>
+            {renderItem("app_bg_image")}
+            <div className="border-t border-divider/70 pt-3">
+              {renderItem("forward_compact_mode")}
+            </div>
+          </ConfigCard>
+        </ConfigCardGrid>
+      </ConfigSection>
 
-          <ConfigSection
-            {...sectionProps("security")}
-            summary={summaries.security}
-            title="安全与登录"
-          >
-            {renderItem("captcha_enabled")}
-            {renderItem("cloudflare_site_key")}
-            {renderItem("cloudflare_secret_key")}
+      <ConfigSection
+        {...sectionProps("security")}
+        summary={summaries.security}
+        title={tr("安全与登录")}
+      >
+        <ConfigCardGrid>
+          <ConfigCard title={tr("登录方式与访问限制")}>
             {renderItem("github_login_enabled")}
             {renderItem("github_oauth_client_id")}
             {renderItem("github_oauth_secret")}
             {renderItem("admin_password_login_disabled")}
-            {renderItem("fetch_allow_local")}
-          </ConfigSection>
+            <div className="border-t border-divider/70 pt-3">
+              {renderItem("fetch_allow_local")}
+            </div>
+          </ConfigCard>
+          <ConfigCard title={tr("人机验证")}>
+            {renderItem("captcha_enabled")}
+            {renderItem("cloudflare_site_key")}
+            {renderItem("cloudflare_secret_key")}
+          </ConfigCard>
+        </ConfigCardGrid>
+      </ConfigSection>
 
-          <ConfigSection
-            {...sectionProps("network")}
-            summary={summaries.network}
-            title="服务器与监控"
-          >
+      <ConfigSection
+        {...sectionProps("network")}
+        summary={summaries.network}
+        title={tr("服务器与监控")}
+      >
+        <ConfigCardGrid>
+          <ConfigCard title={tr("监控采集")}>
             {renderItem("monitor_tunnel_quality_enabled")}
             {renderItem(TUNNEL_QUALITY_INTERVAL_CONFIG_KEY)}
             {renderItem("monitor_retention_days")}
+          </ConfigCard>
+          <ConfigCard title={tr("下载与更新加速")}>
             {renderItem("github_proxy_enabled")}
             {renderItem("github_proxy_url")}
-          </ConfigSection>
+          </ConfigCard>
+        </ConfigCardGrid>
+      </ConfigSection>
 
-          <ConfigSection
-            {...sectionProps("latency")}
-            summary={summaries.latency}
-            title="延迟测试点"
-          >
-            <LatencySettings configs={configs} onChange={handleConfigChange} />
-          </ConfigSection>
+      <ConfigSection
+        {...sectionProps("latency")}
+        summary={summaries.latency}
+        title={tr("延迟测试点")}
+      >
+        <ConfigCard description={summaries.latency} title={tr("延迟测试点")}>
+          <LatencySettings configs={configs} onChange={handleConfigChange} />
+        </ConfigCard>
+      </ConfigSection>
 
-          <ConfigSection
-            {...sectionProps("notify")}
-            summary={summaries.notify}
-            title="通知"
-          >
-            <NotifySettings
-              configs={configs}
-              originalConfigs={originalConfigs}
-              onChange={handleConfigChange}
-            />
-          </ConfigSection>
+      <ConfigSection
+        {...sectionProps("notify")}
+        summary={summaries.notify}
+        title={tr("通知")}
+      >
+        <ConfigCard description={summaries.notify} title={tr("通知")}>
+          <NotifySettings
+            configs={configs}
+            originalConfigs={originalConfigs}
+            onChange={handleConfigChange}
+          />
+        </ConfigCard>
+      </ConfigSection>
 
-          <ConfigSection
-            {...sectionProps("statuspage")}
-            summary={summaries.statuspage}
-            title="状态页"
-          >
-            <StatusPageSettings
-              configs={configs}
-              originalConfigs={originalConfigs}
-              onChange={handleConfigChange}
-            />
-          </ConfigSection>
+      <ConfigSection
+        {...sectionProps("statuspage")}
+        summary={summaries.statuspage}
+        title={tr("状态页")}
+      >
+        <ConfigCard description={summaries.statuspage} title={tr("状态页")}>
+          <StatusPageSettings
+            configs={configs}
+            originalConfigs={originalConfigs}
+            onChange={handleConfigChange}
+          />
+        </ConfigCard>
+      </ConfigSection>
 
-          <ConfigSection
-            {...sectionProps("backup")}
-            summary={summaries.backup}
-            title="备份与恢复"
-          >
+      <ConfigSection
+        {...sectionProps("backup")}
+        summary={summaries.backup}
+        title={tr("备份与恢复")}
+      >
+        <ConfigCardGrid>
+          <ConfigCard title={tr("本地 JSON 备份")}>
             <Field
               inline
-              help={`选择数据类型，导出为 JSON 文件；已选 ${exportTypes.length} / ${BACKUP_TYPE_VALUES.length}`}
-              label="导出数据"
+              help={`${exportTypes.length} / ${BACKUP_TYPE_VALUES.length}`}
+              label={tr("导出数据")}
             >
               <Button
                 isLoading={exporting}
@@ -2027,7 +2079,7 @@ export default function ConfigPage() {
                 variant="flat"
                 onPress={() => setExportSelectorOpen(true)}
               >
-                {exporting ? "导出中..." : "选择并导出"}
+                {exporting ? tr("导出中...") : tr("选择并导出")}
               </Button>
             </Field>
 
@@ -2038,89 +2090,104 @@ export default function ConfigPage() {
               type="file"
               onChange={handleFileChange}
             />
-            <Field
-              inline
-              help={
-                importFileName
-                  ? `已选择：${importFileName}`
-                  : `从备份文件恢复所选类型；已选 ${importTypes.length} / ${BACKUP_TYPE_VALUES.length}`
-              }
-              label="导入数据"
-            >
-              <Button
-                isLoading={importing}
-                size="sm"
-                variant="flat"
-                onPress={() => setImportSelectorOpen(true)}
+            <div className="border-t border-divider/70 pt-3">
+              <Field
+                inline
+                help={
+                  importFileName
+                    ? importFileName
+                    : `${importTypes.length} / ${BACKUP_TYPE_VALUES.length}`
+                }
+                label={tr("导入数据")}
               >
-                {importing ? "导入中..." : "选择并导入"}
-              </Button>
-            </Field>
+                <Button
+                  isLoading={importing}
+                  size="sm"
+                  variant="flat"
+                  onPress={() => setImportSelectorOpen(true)}
+                >
+                  {importing ? tr("导入中...") : tr("选择并导入")}
+                </Button>
+              </Field>
+            </div>
+          </ConfigCard>
+          <ConfigCard title={tr("上传到 GitHub Gist")}>
+            <GistBackup hideHeading />
+          </ConfigCard>
+        </ConfigCardGrid>
+      </ConfigSection>
 
-            <GistBackup />
-          </ConfigSection>
-
-          <ConfigSection
-            {...sectionProps("system")}
-            summary={summaries.system}
-            title="系统与升级"
-          >
+      <ConfigSection
+        {...sectionProps("system")}
+        summary={summaries.system}
+        title={tr("系统与升级")}
+      >
+        <ConfigCardGrid>
+          <ConfigCard title={tr("存储与版本信息")}>
             <Field
               inline
-              help="后端数据库占用空间，仅供参考"
-              label="数据库占用"
+              help={tr("后端数据库占用空间，仅供参考")}
+              label={tr("数据库占用")}
             >
-              <span className="text-sm font-medium">{storageSummary}</span>
+              <span className="text-sm font-medium tabular-nums">
+                {storageSummary}
+              </span>
             </Field>
 
-            <SubHeading>面板自升级</SubHeading>
             {systemUpgradeLoading ? (
               <div className="flex items-center gap-2 text-sm text-default-500">
                 <Spinner size="sm" />
-                正在加载升级状态...
+                {tr("正在加载升级状态...")}
+              </div>
+            ) : (
+              <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 rounded-lg bg-default-50/80 p-3.5 text-sm dark:bg-default-100/30">
+                <dt className="text-default-500">{tr("当前版本")}</dt>
+                <dd className="font-mono">
+                  {systemUpgradeInfo?.currentVersion || tr("未知")}
+                </dd>
+                <dt className="text-default-500">{tr("最新版本")}</dt>
+                <dd className="font-mono">
+                  {systemUpgradeInfo?.latestVersion || tr("未知")}
+                  {!systemUpgradeInfo?.latestVersion &&
+                    systemUpgradeInfo?.reason && (
+                      <p className="break-all font-sans text-xs text-default-500">
+                        {systemUpgradeInfo.reason}
+                      </p>
+                    )}
+                </dd>
+                <dt className="text-default-500">{tr("升级能力")}</dt>
+                <dd>
+                  {systemUpgradeInfo?.capability.capable
+                    ? tr("可升级")
+                    : tr("当前不可升级")}
+                </dd>
+                <dt className="text-default-500">{tr("部署目录")}</dt>
+                <dd className="break-all font-mono text-xs leading-5">
+                  {systemUpgradeInfo?.capability.deployDir || "-"}
+                </dd>
+                <dt className="text-default-500">{tr("后端容器")}</dt>
+                <dd className="break-all font-mono text-xs leading-5">
+                  {systemUpgradeInfo?.capability.backendContainer || "-"}
+                </dd>
+              </dl>
+            )}
+          </ConfigCard>
+
+          <ConfigCard title={tr("面板自升级")}>
+            {systemUpgradeLoading ? (
+              <div className="flex items-center gap-2 text-sm text-default-500">
+                <Spinner size="sm" />
+                {tr("正在加载升级状态...")}
               </div>
             ) : (
               <>
-                <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-sm">
-                  <dt className="text-default-500">当前版本</dt>
-                  <dd>
-                    {systemUpgradeInfo?.currentVersion || "未获取到版本信息"}
-                  </dd>
-                  <dt className="text-default-500">最新版本</dt>
-                  <dd>
-                    {systemUpgradeInfo?.latestVersion || "未获取到可用版本"}
-                    {!systemUpgradeInfo?.latestVersion &&
-                      systemUpgradeInfo?.reason && (
-                        <p className="break-all text-xs text-default-500">
-                          {systemUpgradeInfo.reason}
-                        </p>
-                      )}
-                  </dd>
-                  <dt className="text-default-500">升级能力</dt>
-                  <dd>
-                    {systemUpgradeInfo?.capability.capable
-                      ? "可升级"
-                      : "当前不可升级"}
-                  </dd>
-                  <dt className="text-default-500">部署目录</dt>
-                  <dd className="break-all">
-                    {systemUpgradeInfo?.capability.deployDir ||
-                      "未获取到部署目录"}
-                  </dd>
-                  <dt className="text-default-500">后端容器</dt>
-                  <dd className="break-all">
-                    {systemUpgradeInfo?.capability.backendContainer ||
-                      "未获取到容器信息"}
-                  </dd>
-                </dl>
-
                 {!systemUpgradeInfo?.capability.capable && (
                   <div className="rounded-lg border border-warning-200 bg-warning-50 px-3 py-2 text-warning-800 dark:border-warning-900/40 dark:bg-warning-950/30 dark:text-warning-200">
-                    <p className="text-xs font-medium">当前无法升级</p>
+                    <p className="text-xs font-medium">{tr("当前无法升级")}</p>
                     <ul className="mt-1 list-disc space-y-1 pl-4 text-xs">
                       {(systemUpgradeInfo?.capability.reasons?.length
                         ? systemUpgradeInfo.capability.reasons
-                        : ["暂未获取到不可升级原因"]
+                        : [tr("当前不可升级")]
                       ).map((reason) => (
                         <li key={reason}>{reason}</li>
                       ))}
@@ -2128,9 +2195,12 @@ export default function ConfigPage() {
                   </div>
                 )}
 
-                <Field help="留空则升级到当前通道的最新版本" label="目标版本">
+                <Field
+                  help={tr("留空则升级到当前通道的最新版本")}
+                  label={tr("目标版本")}
+                >
                   <Select
-                    aria-label="目标版本"
+                    aria-label={tr("目标版本")}
                     isDisabled={
                       !systemUpgradeReleasesMatchChannel ||
                       systemUpgradeReleases.length === 0 ||
@@ -2139,8 +2209,8 @@ export default function ConfigPage() {
                     placeholder={
                       systemUpgradeReleasesMatchChannel &&
                       systemUpgradeReleases.length > 0
-                        ? "留空时自动选择最新版本"
-                        : "请先检查当前通道更新"
+                        ? tr("留空则升级到当前通道的最新版本")
+                        : tr("检查更新")
                     }
                     selectedKeys={
                       systemUpgradeSelectedVersion
@@ -2163,7 +2233,7 @@ export default function ConfigPage() {
                     ).map((release) => (
                       <SelectItem
                         key={release.version}
-                        description={release.publishedAt || "暂无发布时间"}
+                        description={release.publishedAt || "-"}
                       >
                         {release.name || release.version}
                       </SelectItem>
@@ -2173,14 +2243,14 @@ export default function ConfigPage() {
               </>
             )}
 
-            <div className="flex justify-end gap-2 border-t border-divider pt-3">
+            <div className="flex justify-end gap-2 border-t border-divider/70 pt-3">
               <Button
                 isLoading={systemUpgradeChecking}
                 size="sm"
                 variant="flat"
                 onPress={handleCheckSystemUpgrade}
               >
-                检查更新
+                {tr("检查更新")}
               </Button>
               <Button
                 color="primary"
@@ -2189,34 +2259,119 @@ export default function ConfigPage() {
                 size="sm"
                 onPress={handleOpenSystemUpgradeModal}
               >
-                立即升级
+                {tr("立即升级")}
               </Button>
             </div>
-          </ConfigSection>
-        </div>
-      </ConfigLayoutContext.Provider>
+          </ConfigCard>
+        </ConfigCardGrid>
+      </ConfigSection>
+    </div>
+  );
 
-      {/* 配置统一保存（公告除外），有修改时出现 */}
-      {hasChanges && (
-        <div
-          className={`sticky z-20 mt-4 flex items-center gap-3 rounded-lg border border-divider bg-background px-3 py-2 shadow-sm ${
-            isH5 ? "bottom-[calc(5rem+var(--safe-area-bottom))]" : "bottom-4"
-          }`}
-        >
-          <span className="min-w-0 flex-1 truncate text-xs text-warning-700 dark:text-warning-300">
-            有修改尚未保存
-          </span>
-          <Button
-            className="shrink-0"
-            color="primary"
-            isLoading={saving}
-            size="sm"
-            onPress={handleSave}
-          >
-            {saving ? "保存中..." : "保存"}
-          </Button>
+  const unsavedBar = hasChanges && (
+    <div
+      className={`sticky z-20 mt-4 flex items-center gap-2 rounded-xl border border-warning-200 bg-background/95 px-3.5 py-2.5 shadow-sm backdrop-blur dark:border-warning-900/50 ${
+        isH5 ? "bottom-[calc(5rem+var(--safe-area-bottom))]" : "bottom-4"
+      }`}
+    >
+      <span className="min-w-0 flex-1 truncate text-xs font-medium text-warning-700 dark:text-warning-300">
+        {tr("有 {count} 项修改尚未保存", { count: Math.max(1, changedCount) })}
+      </span>
+      <Button
+        className="shrink-0"
+        isDisabled={saving}
+        size="sm"
+        variant="light"
+        onPress={handleDiscard}
+      >
+        {tr("放弃")}
+      </Button>
+      <Button
+        className="shrink-0"
+        color="primary"
+        isLoading={saving}
+        size="sm"
+        onPress={handleSave}
+      >
+        {saving ? tr("保存中...") : tr("保存")}
+      </Button>
+    </div>
+  );
+
+  return (
+    <AnimatedPage
+      className={
+        isH5
+          ? // The phone layout supplies the grey page.
+            "overflow-x-clip px-4 pb-6 pt-2"
+          : "px-4 py-6 lg:px-10 lg:py-8"
+      }
+    >
+      {isH5 ? (
+        !shown && (
+          <PageHeader
+            description={tr("面板名称、登录安全、通知、备份与升级")}
+            title={tr("网站配置")}
+          />
+        )
+      ) : (
+        <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
+          <div className="min-w-0">
+            <h1 className="page-title text-xl font-semibold tracking-tight">
+              {tr("网站配置")}
+            </h1>
+            <p className="mt-1 truncate text-xs text-default-400">
+              {tr("面板名称、登录安全、通知、备份与升级")}
+            </p>
+          </div>
+          <div className="w-full sm:w-64">
+            <ConfigSearchBox value={query} onChange={setQuery} />
+          </div>
         </div>
       )}
+
+      <ConfigLayoutContext.Provider value={layout}>
+        {isH5 ? (
+          <>
+            {!shown && (
+              <div className="mb-4">
+                <ConfigSearchBox value={query} onChange={setQuery} />
+              </div>
+            )}
+            {searchText && (
+              <ConfigSearchResults hits={searchHits} onPick={pickSearchHit} />
+            )}
+            {shown === null && !searchText && (
+              <ConfigIndex
+                items={navItems}
+                onOpen={(id) => openSection(id as SectionKey)}
+              />
+            )}
+            {sectionsBody}
+            {unsavedBar}
+          </>
+        ) : (
+          <div>
+            {!searchText && (
+              <ConfigTopNav
+                active={shown ?? "basic"}
+                items={navItems}
+                onOpen={(id) => {
+                  setQuery("");
+                  openSection(id as SectionKey, true);
+                }}
+              />
+            )}
+            {searchText && (
+              <div className="overflow-hidden rounded-xl border border-divider bg-content1">
+                <ConfigSearchResults hits={searchHits} onPick={pickSearchHit} />
+              </div>
+            )}
+            {sectionsBody}
+            {unsavedBar}
+          </div>
+        )}
+      </ConfigLayoutContext.Provider>
 
       <Modal
         classNames={{
@@ -2228,20 +2383,24 @@ export default function ConfigPage() {
         <ModalContent>
           {(onClose) => (
             <>
-              <ModalHeader>选择导出内容</ModalHeader>
+              <ModalHeader>{tr("选择导出内容")}</ModalHeader>
               <ModalBody>
-                {renderTypeSelection("导出内容", exportTypes, setExportTypes)}
+                {renderTypeSelection(
+                  tr("导出内容"),
+                  exportTypes,
+                  setExportTypes,
+                )}
               </ModalBody>
               <ModalFooter>
                 <Button variant="light" onPress={onClose}>
-                  取消
+                  {tr("取消")}
                 </Button>
                 <Button
                   color="primary"
                   isLoading={exporting}
                   onPress={handleExport}
                 >
-                  {exporting ? "导出中..." : "导出"}
+                  {exporting ? tr("导出中...") : tr("导出")}
                 </Button>
               </ModalFooter>
             </>
@@ -2259,20 +2418,24 @@ export default function ConfigPage() {
         <ModalContent>
           {(onClose) => (
             <>
-              <ModalHeader>选择导入内容</ModalHeader>
+              <ModalHeader>{tr("选择导入内容")}</ModalHeader>
               <ModalBody>
-                {renderTypeSelection("导入内容", importTypes, setImportTypes)}
+                {renderTypeSelection(
+                  tr("导入内容"),
+                  importTypes,
+                  setImportTypes,
+                )}
               </ModalBody>
               <ModalFooter>
                 <Button variant="light" onPress={onClose}>
-                  取消
+                  {tr("取消")}
                 </Button>
                 <Button
                   color="primary"
                   isDisabled={importTypes.length === 0}
                   onPress={triggerImportFilePicker}
                 >
-                  下一步选择文件
+                  {tr("下一步选择文件")}
                 </Button>
               </ModalFooter>
             </>
@@ -2294,23 +2457,25 @@ export default function ConfigPage() {
         <ModalContent>
           {(onClose) => (
             <>
-              <ModalHeader>确认面板升级</ModalHeader>
+              <ModalHeader>{tr("确认面板升级")}</ModalHeader>
               <ModalBody>
-                <div className="space-y-3 text-sm text-default-700 dark:text-default-300">
+                <div className="space-y-3 text-sm text-default-700">
                   <p>
-                    升级过程需要访问 Docker
-                    Socket，并会在短时间内中断当前面板服务。
+                    {tr(
+                      "升级过程需要访问 Docker Socket，并会在短时间内中断当前面板服务。",
+                    )}
                   </p>
                   <p>
-                    请确认已经允许面板管理容器与宿主机 Docker
-                    交互，并且可以接受升级期间的临时不可用。
+                    {tr(
+                      "请确认已经允许面板管理容器与宿主机 Docker 交互，并且可以接受升级期间的临时不可用。",
+                    )}
                   </p>
                   <div className="space-y-2 rounded-lg border border-warning-200 bg-warning-50 px-4 py-3 text-warning-800 dark:border-warning-900/40 dark:bg-warning-950/30 dark:text-warning-200">
-                    <p className="text-xs font-medium">升级前请确认</p>
+                    <p className="text-xs font-medium">{tr("升级前请确认")}</p>
                     <ul className="list-disc space-y-1 pl-4 text-xs">
-                      <li>Docker Socket 可用且挂载权限正常。</li>
-                      <li>当前面板允许短暂停止和重启。</li>
-                      <li>已选择正确的更新通道与目标版本。</li>
+                      <li>{tr("Docker Socket 可用且挂载权限正常。")}</li>
+                      <li>{tr("当前面板允许短暂停止和重启。")}</li>
+                      <li>{tr("已选择正确的更新通道与目标版本。")}</li>
                     </ul>
                   </div>
                 </div>
@@ -2321,7 +2486,7 @@ export default function ConfigPage() {
                   variant="light"
                   onPress={onClose}
                 >
-                  取消
+                  {tr("取消")}
                 </Button>
                 <Button
                   color="primary"
@@ -2329,14 +2494,13 @@ export default function ConfigPage() {
                   isLoading={systemUpgradeExecuting}
                   onPress={handleConfirmSystemUpgrade}
                 >
-                  升级
+                  {tr("升级")}
                 </Button>
               </ModalFooter>
             </>
           )}
         </ModalContent>
       </Modal>
-
       <Modal
         isOpen={riskyConfirm.isOpen}
         onOpenChange={riskyConfirm.onOpenChange}
@@ -2365,6 +2529,7 @@ export default function ConfigPage() {
           </ModalFooter>
         </ModalContent>
       </Modal>
+
     </AnimatedPage>
   );
 }
