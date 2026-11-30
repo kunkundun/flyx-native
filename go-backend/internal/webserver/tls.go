@@ -89,6 +89,20 @@ func NewTLSConfig(certFile, keyFile string) (*tls.Config, error) {
 	}, nil
 }
 
+// NewTLSConfigFromPEM 用面板里粘贴的证书内容构建 TLS 配置（不落盘，改配置后重建）
+func NewTLSConfigFromPEM(certPEM, keyPEM string) (*tls.Config, error) {
+	cert, err := tls.X509KeyPair([]byte(certPEM), []byte(keyPEM))
+	if err != nil {
+		return nil, fmt.Errorf("解析粘贴的证书失败: %w", err)
+	}
+	return &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+			return &cert, nil
+		},
+	}, nil
+}
+
 // WrapTLS 把普通 listener 包成「同一个端口同时接受 TLS 与明文 HTTP」：
 // 首字节是 TLS 握手记录就按 TLS 处理，否则回一个 301 跳到 https 同端口。
 func WrapTLS(ln net.Listener, tlsConfig *tls.Config, portSuffix string) net.Listener {

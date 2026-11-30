@@ -20,7 +20,7 @@ import {
 import toast from "react-hot-toast";
 
 import { Button } from "@/shadcn-bridge/heroui/button";
-import { Input } from "@/shadcn-bridge/heroui/input";
+import { Input, Textarea } from "@/shadcn-bridge/heroui/input";
 import { Spinner } from "@/shadcn-bridge/heroui/spinner";
 import { Switch } from "@/shadcn-bridge/heroui/switch";
 import { Select, SelectItem } from "@/shadcn-bridge/heroui/select";
@@ -104,7 +104,7 @@ interface ConfigItem {
   label: string;
   placeholder?: string;
   description?: string;
-  type: "input" | "switch" | "select" | "bg_image";
+  type: "input" | "switch" | "select" | "bg_image" | "textarea";
   options?: { label: string; value: string; description?: string }[];
   dependsOn?: string; // 依赖的配置项key
   dependsValue?: string; // 依赖的配置项值
@@ -321,6 +321,25 @@ const CONFIG_ITEMS: ConfigItem[] = [
     type: "switch",
   },
   {
+    key: "panel_cert_pem",
+    label: "证书内容（PEM）",
+    placeholder: "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----",
+    description:
+      "直接把证书链（含中间证书）粘进来即可，面板会保存到数据目录并在启用 HTTPS 时使用；也可以用下面的文件路径方式。",
+    type: "textarea",
+    dependsOn: "panel_tls_enable",
+    dependsValue: "true",
+  },
+  {
+    key: "panel_key_pem",
+    label: "私钥内容（PEM）",
+    placeholder: "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----",
+    description: "粘贴证书私钥；与上面的证书内容二选一，两项都填时以粘贴内容为准。",
+    type: "textarea",
+    dependsOn: "panel_tls_enable",
+    dependsValue: "true",
+  },
+  {
     key: "panel_cert_file",
     label: "证书文件路径",
     placeholder: "/etc/flyx/certs/fullchain.pem",
@@ -395,6 +414,7 @@ const getInitialConfigs = (): Record<string, string> => {
 };
 
 type SectionKey =
+  | "access"
   | "basic"
   | "appearance"
   | "security"
@@ -407,6 +427,7 @@ type SectionKey =
 
 // The groups in page order: desktop tabs, the phone's list.
 const SECTIONS: Array<[SectionKey, string]> = [
+  ["access", "面板接入"],
   ["basic", "基本"],
   ["appearance", "外观"],
   ["security", "安全与登录"],
@@ -419,6 +440,7 @@ const SECTIONS: Array<[SectionKey, string]> = [
 ];
 
 const SECTION_ICONS: Record<SectionKey, React.ReactNode> = {
+  access: <Shield />,
   basic: <Settings2 />,
   appearance: <Palette />,
   security: <Shield />,
@@ -436,6 +458,11 @@ const isSectionKey = (v: string | null): v is SectionKey =>
 // Settings the search finds besides CONFIG_ITEMS: the fields of the groups
 // drawn by their own components, by the label they show.
 const SEARCH_EXTRA: Array<[SectionKey, string, string?]> = [
+  ["access", "面板端口", "面板 UI 与 API 的监听端口"],
+  ["access", "节点连接端口", "agent 专用端口"],
+  ["access", "面板路径", "面板挂载 URL 路径"],
+  ["access", "启用 HTTPS", "面板端口同端口 TLS"],
+  ["access", "证书", "粘贴 PEM 或填服务器路径"],
   ["appearance", "主题", "配色、浅色 / 深色"],
   ["latency", "预设测试点", "名称、地址、端口"],
   ["latency", "延迟阈值"],
@@ -463,6 +490,19 @@ const SEARCH_EXTRA: Array<[SectionKey, string, string?]> = [
 
 // 每个分组包含的配置项，用于判断分组是否有未保存的修改
 const SECTION_CONFIG_KEYS: Partial<Record<SectionKey, string[]>> = {
+  access: [
+    "panel_port",
+    "panel_agent_port",
+    "panel_path",
+    "panel_hide_root",
+    "panel_tls_enable",
+    "panel_cert_pem",
+    "panel_key_pem",
+    "panel_cert_pem",
+    "panel_key_pem",
+    "panel_cert_file",
+    "panel_key_file",
+  ],
   latency: [LATENCY_TARGETS_KEY],
   basic: [
     "app_name",
@@ -1448,6 +1488,28 @@ export default function ConfigPage() {
           </div>
         );
 
+      case "textarea":
+        return (
+          <Textarea
+            aria-label={item.label}
+            classNames={{
+              input: "text-xs font-mono",
+              inputWrapper: isChanged
+                ? "border-warning-300 data-[hover=true]:border-warning-400"
+                : "",
+            }}
+            minRows={4}
+            placeholder={item.placeholder}
+            value={configs[item.key] ?? ""}
+            onChange={(event) =>
+              setConfigs((prev) => ({
+                ...prev,
+                [item.key]: event.target.value,
+              }))
+            }
+          />
+        );
+
       case "input": {
         if (isBrandPreviewKey(item.key)) {
           return renderBrandAssetUploader(item.key, isChanged);
@@ -1826,6 +1888,11 @@ export default function ConfigPage() {
     .join(" · ");
 
   const summaries: Record<SectionKey, React.ReactNode> = {
+    access: `${tr("端口")} ${configs.panel_port || 6366} · ${tr("节点端口")} ${
+      configs.panel_agent_port || 6365
+    } · ${tr("路径")} ${configs.panel_path || "/"} · ${tr("HTTPS")} ${onOff(
+      "panel_tls_enable",
+    )}`,
     basic: `${configs.app_name || tr("未设置")} · ${
       configs.ip || tr("未设置")
     }`,
@@ -1899,6 +1966,7 @@ export default function ConfigPage() {
       );
 
   const sectionCategory: Record<SectionKey, string> = {
+    access: tr("接入"),
     basic: tr("常规"),
     appearance: tr("常规"),
     security: tr("安全与网络"),

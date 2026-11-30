@@ -105,6 +105,10 @@ func envNameForPanelKey(key string) string {
 		return "PANEL_CERT_FILE"
 	case webserver.KeyKeyFile:
 		return "PANEL_KEY_FILE"
+	case webserver.KeyCertPEM:
+		return "PANEL_CERT_PEM"
+	case webserver.KeyKeyPEM:
+		return "PANEL_KEY_PEM"
 	case webserver.KeyListen:
 		return "PANEL_LISTEN"
 	case webserver.KeyAgentBind:

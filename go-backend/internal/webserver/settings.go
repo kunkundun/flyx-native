@@ -15,6 +15,8 @@ const (
 	KeyTLSEnabled = "panel_tls_enable"
 	KeyCertFile   = "panel_cert_file"
 	KeyKeyFile    = "panel_key_file"
+	KeyCertPEM    = "panel_cert_pem"
+	KeyKeyPEM     = "panel_key_pem"
 	KeyListen     = "panel_listen"
 	KeyAgentBind  = "panel_agent_listen"
 )
@@ -28,6 +30,8 @@ var PanelKeys = []string{
 	KeyTLSEnabled,
 	KeyCertFile,
 	KeyKeyFile,
+	KeyCertPEM,
+	KeyKeyPEM,
 	KeyListen,
 	KeyAgentBind,
 }
@@ -36,7 +40,7 @@ var PanelKeys = []string{
 func IsPanelKey(key string) bool {
 	switch strings.TrimSpace(key) {
 	case KeyPanelPort, KeyAgentPort, KeyPath, KeyHideRoot,
-		KeyTLSEnabled, KeyCertFile, KeyKeyFile, KeyListen, KeyAgentBind:
+		KeyTLSEnabled, KeyCertFile, KeyKeyFile, KeyCertPEM, KeyKeyPEM, KeyListen, KeyAgentBind:
 		return true
 	default:
 		return false
@@ -56,6 +60,9 @@ type Settings struct {
 	TLS      bool
 	CertFile string
 	KeyFile  string
+	// CertPEM / KeyPEM 是在面板里直接粘贴的证书内容，优先于文件路径
+	CertPEM string
+	KeyPEM  string
 }
 
 // DefaultSettings 返回内置默认值（可被环境变量覆盖，便于首次启动）
@@ -80,6 +87,8 @@ func ParseSettings(get func(key string) string) Settings {
 	s.TLS = parseBool(get(KeyTLSEnabled), false)
 	s.CertFile = strings.TrimSpace(get(KeyCertFile))
 	s.KeyFile = strings.TrimSpace(get(KeyKeyFile))
+	s.CertPEM = strings.TrimSpace(get(KeyCertPEM))
+	s.KeyPEM = strings.TrimSpace(get(KeyKeyPEM))
 	return s
 }
 
@@ -107,7 +116,9 @@ func (s *Settings) Validate(fileExists func(string) bool) []string {
 	s.Path = NormalizePath(s.Path)
 
 	if s.TLS {
-		if s.CertFile == "" || s.KeyFile == "" {
+		if s.HasPEM() {
+			// 粘贴的 PEM 优先；有它就不再要求文件路径
+		} else if s.CertFile == "" || s.KeyFile == "" {
 			s.TLS = false
 			warnings = append(warnings, "未填写证书或私钥路径，已按 HTTP 启动")
 		} else if fileExists != nil && (!fileExists(s.CertFile) || !fileExists(s.KeyFile)) {
@@ -116,6 +127,11 @@ func (s *Settings) Validate(fileExists func(string) bool) []string {
 		}
 	}
 	return warnings
+}
+
+// HasPEM 表示证书与私钥都是以 PEM 文本形式配置的
+func (s Settings) HasPEM() bool {
+	return strings.Contains(s.CertPEM, "BEGIN CERTIFICATE") && strings.Contains(s.KeyPEM, "PRIVATE KEY")
 }
 
 // BasePath 返回不带结尾斜杠的挂载路径（根路径返回空字符串）
@@ -133,7 +149,13 @@ func (s Settings) Prefix() string {
 
 // TLSActive 表示本次监听是否真的启用 TLS
 func (s Settings) TLSActive() bool {
-	return s.TLS && s.CertFile != "" && s.KeyFile != ""
+	if !s.TLS {
+		return false
+	}
+	if s.HasPEM() {
+		return true
+	}
+	return s.CertFile != "" && s.KeyFile != ""
 }
 
 // PanelAddr / AgentAddr 是对外展示与监听用的地址

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log"
@@ -70,7 +71,13 @@ func (p *PanelServer) applyLocked(s webserver.Settings) error {
 	}
 
 	if s.TLSActive() {
-		tlsConfig, tlsErr := webserver.NewTLSConfig(s.CertFile, s.KeyFile)
+		var tlsConfig *tls.Config
+		var tlsErr error
+		if s.HasPEM() {
+			tlsConfig, tlsErr = webserver.NewTLSConfigFromPEM(s.CertPEM, s.KeyPEM)
+		} else {
+			tlsConfig, tlsErr = webserver.NewTLSConfig(s.CertFile, s.KeyFile)
+		}
 		if tlsErr != nil {
 			_ = panelListener.Close()
 			return tlsErr
