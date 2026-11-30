@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -64,6 +65,9 @@ func New(cfg config.Config) (*App, error) {
 		log.Printf("面板配置提示：%s", warning)
 	}
 
+	// 首次启动时把生效的面板参数写回数据库，让设置页能显示真实值（端口/路径等）
+	seedPanelConfig(r, settings)
+
 	panel := NewPanelServer(router, settings)
 	h.SetPanelReloadHook(func() {
 		go func() {
@@ -116,6 +120,33 @@ func envNameForPanelKey(key string) string {
 	default:
 		return ""
 	}
+}
+
+// seedPanelConfig 只在键缺失时写入，不覆盖用户已保存的值
+func seedPanelConfig(r *repo.Repository, s webserver.Settings) {
+	values := map[string]string{
+		webserver.KeyPanelPort:  strconv.Itoa(s.Port),
+		webserver.KeyAgentPort:  strconv.Itoa(s.AgentPort),
+		webserver.KeyPath:       s.Path,
+		webserver.KeyHideRoot:   boolText(s.HideRoot),
+		webserver.KeyTLSEnabled: boolText(s.TLS),
+	}
+	now := time.Now().UnixMilli()
+	for key, value := range values {
+		if existing, err := r.GetViteConfigValue(key); err == nil && strings.TrimSpace(existing) != "" {
+			continue
+		}
+		if err := r.UpsertConfig(key, value, now); err != nil {
+			log.Printf("写入默认面板配置 %s 失败: %v", key, err)
+		}
+	}
+}
+
+func boolText(v bool) string {
+	if v {
+		return "true"
+	}
+	return "false"
 }
 
 func fileExists(path string) bool {
